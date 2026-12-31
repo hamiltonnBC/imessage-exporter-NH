@@ -102,7 +102,8 @@ public enum Combiner {
     public static func scan(_ folder: URL) throws -> CombineSource {
         let files = FileManager.default
         let names = (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
-        let transcripts = names.filter { $0.hasSuffix(".html") }.map { String($0.dropLast(5)) }.sorted()
+        let transcripts = names.filter { $0.hasSuffix(".html") }.map { String($0.dropLast(5)) }
+            .filter { !$0.hasSuffix(TranscriptReverser.suffix) }.sorted()
         guard !transcripts.isEmpty else { throw CombineError.noTranscripts(folder.lastPathComponent) }
         return CombineSource(
             url: folder,

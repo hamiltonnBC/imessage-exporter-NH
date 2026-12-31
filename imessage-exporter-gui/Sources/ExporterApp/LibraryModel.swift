@@ -30,6 +30,8 @@ final class LibraryModel {
     private(set) var indexing: (done: Int, total: Int)?
     /// The transcript in the viewer.
     private(set) var opened: Conversation?
+    /// The transcript being exported as a reversed copy, while its sheet is up.
+    var fileToReverse: URL?
     private(set) var selected: MessageDetail?
     private(set) var hasLoaded = false
 
@@ -191,6 +193,12 @@ final class LibraryModel {
         let file = URL(filePath: current.path).appending(path: conversation.filename)
         viewer.show(file, focus: guid, tags: await pills(for: conversation))
         await select(guid)
+    }
+
+    /// Offer to export the open conversation with its two sides swapped.
+    func reverseOpened() {
+        guard let current, let opened else { return }
+        fileToReverse = URL(filePath: current.path).appending(path: opened.filename)
     }
 
     private func closeTranscript() {

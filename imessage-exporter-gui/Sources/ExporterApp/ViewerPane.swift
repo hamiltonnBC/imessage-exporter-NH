@@ -41,6 +41,7 @@ struct ViewerPane: View {
             }
         }
         .background(.background)
+        .sheet(item: $model.fileToReverse) { ReverseSheet(file: $0) }
     }
 
     private func header(_ conversation: Conversation) -> some View {
@@ -60,6 +61,8 @@ struct ViewerPane: View {
                 let file = model.viewer.webView.url
                 Button("Open in Browser") { file.map { _ = NSWorkspace.shared.open($0) } }
                 Button("Show in Finder") { file.map { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
+                Divider()
+                Button("Export Reversed Copy…", action: model.reverseOpened)
             }
             .menuIndicator(.hidden)
             .fixedSize()

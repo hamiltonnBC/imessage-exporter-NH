@@ -257,7 +257,8 @@ public actor Library {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
         let files = try FileManager.default
             .contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
-            .filter { $0.pathExtension.lowercased() == "html" }
+            // A reversed copy repeats the messages of the transcript beside it
+            .filter { $0.pathExtension.lowercased() == "html" && !TranscriptReverser.isReversed($0) }
 
         var indexed = try await fileStates(exportID: export.id)
         var changed: [(url: URL, size: Int, modified: Double)] = []

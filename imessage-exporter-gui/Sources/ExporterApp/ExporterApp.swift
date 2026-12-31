@@ -10,6 +10,12 @@ struct ExporterApp: App {
             RootView(runner: delegate.runner, model: delegate.model, combine: delegate.combine)
         }
         .defaultSize(width: 1240, height: 800)
+        .commands {
+            CommandGroup(replacing: .importExport) {
+                Button("Export Reversed Copy…") { delegate.model.reverseOpened() }
+                    .disabled(delegate.model.opened == nil)
+            }
+        }
     }
 }
 

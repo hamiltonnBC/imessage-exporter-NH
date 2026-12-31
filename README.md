@@ -20,6 +20,7 @@ This fork of [ReagentX/imessage-exporter](https://github.com/ReagentX/imessage-e
 - **A library for reviewing exports.** Search every message in an export at once, open a conversation beside the results, and jump straight to a message.
 - **Tags and notes.** Click a message to tag it or write a note. Tags, notes and the search index live in one SQLite file that you can query yourself.
 - **Combine Exports.** Merge overlapping export folders into one, keeping each message once and copying the attachments.
+- **Reversed copies.** Save a one-to-one conversation with the two sides swapped, as it looked on the other person's phone, clearly marked REVERSED VERSION.
 - **Files named after contacts.** `+15558675309.html` becomes `Jane Doe (+15558675309).html`, for new exports and for ones you already have.
 
 Search all messages, then open any result in its conversation and tag it:
