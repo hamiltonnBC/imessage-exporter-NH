@@ -257,8 +257,11 @@ public actor Library {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
         let files = try FileManager.default
             .contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
-            // A reversed copy repeats the messages of the transcript beside it
-            .filter { $0.pathExtension.lowercased() == "html" && !TranscriptReverser.isReversed($0) }
+            // A reversed copy or an excerpt repeats messages of the transcript beside it
+            .filter {
+                $0.pathExtension.lowercased() == "html"
+                    && !DerivedTranscript.isDerived($0.deletingPathExtension().lastPathComponent)
+            }
 
         var indexed = try await fileStates(exportID: export.id)
         var changed: [(url: URL, size: Int, modified: Double)] = []
@@ -473,6 +476,35 @@ public actor Library {
             DELETE FROM saved_messages WHERE guid = ?1 AND note = ''
             AND NOT EXISTS (SELECT 1 FROM message_tags WHERE message_guid = ?1)
             """, [guid])
+    }
+
+    /// Put a tag on several messages, or take it off them, in one step.
+    public func setTag(_ tagID: Int64, on: Bool, guids: [String]) throws {
+        try db.transaction {
+            for guid in guids {
+                if on {
+                    try save(guid)
+                    try db.run(
+                        "INSERT OR IGNORE INTO message_tags (message_guid, tag_id) VALUES (?, ?)",
+                        [guid, tagID])
+                } else {
+                    try db.run(
+                        "DELETE FROM message_tags WHERE message_guid = ? AND tag_id = ?", [guid, tagID])
+                    try discardIfUnused(guid)
+                }
+            }
+        }
+    }
+
+    /// The notes on the messages of a conversation, by message ID.
+    public func notesByMessage(conversationID: Int64) throws -> [String: String] {
+        let rows = try db.rows(
+            """
+            SELECT guid, note FROM saved_messages
+            WHERE note <> '' AND guid IN (SELECT guid FROM messages WHERE conversation_id = ?)
+            """, [conversationID]
+        ) { ($0.text(0), $0.text(1)) }
+        return Dictionary(rows, uniquingKeysWith: { first, _ in first })
     }
 
     public func setTag(_ tagID: Int64, on: Bool, guid: String) throws {

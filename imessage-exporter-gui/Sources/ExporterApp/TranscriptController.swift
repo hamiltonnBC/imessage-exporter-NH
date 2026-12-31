@@ -15,8 +15,9 @@ final class TranscriptController: NSObject, WKNavigationDelegate, WKScriptMessag
     }
 
     let webView: WKWebView
-    /// Called with the ID of the message the user clicked, or `nil` when they clicked elsewhere.
-    var onSelect: ((String?) -> Void)?
+    /// Called with the IDs of the selected messages, in the order they appear; empty when the
+    /// user clicked elsewhere.
+    var onSelect: (([String]) -> Void)?
 
     private var file: URL?
     private var isLoaded = false
@@ -79,8 +80,8 @@ final class TranscriptController: NSObject, WKNavigationDelegate, WKScriptMessag
         if isLoaded { run("__review.setTags(\(pendingTags))") }
     }
 
-    func select(_ guid: String?) {
-        if isLoaded { run("__review.select(\(Self.json(guid)))") }
+    func select(_ guids: [String]) {
+        if isLoaded { run("__review.select(\(Self.json(guids)))") }
     }
 
     /// Find the next or previous occurrence of the text in the transcript.
@@ -129,7 +130,7 @@ final class TranscriptController: NSObject, WKNavigationDelegate, WKScriptMessag
     func userContentController(
         _ controller: WKUserContentController, didReceive message: WKScriptMessage
     ) {
-        onSelect?((message.body as? [String: Any])?["guid"] as? String)
+        onSelect?((message.body as? [String: Any])?["guids"] as? [String] ?? [])
     }
 
     private static let script = """
@@ -146,6 +147,7 @@ final class TranscriptController: NSObject, WKNavigationDelegate, WKScriptMessag
             .ie-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 6px; }
             .ie-tag { font: 600 11px/1.6 system-ui; padding: 0 8px; border-radius: 999px; color: #fff;
                       box-shadow: 0 0 0 1px rgba(255,255,255,.7); }
+            body.ie-dragging { user-select: none; -webkit-user-select: none; cursor: default; }
             .app_header img:not([src]), .app_header img.ie-broken { display: none; }
           `;
           document.head.appendChild(style);
@@ -170,18 +172,111 @@ final class TranscriptController: NSObject, WKNavigationDelegate, WKScriptMessag
             else elements.get(guid).unshift(element);
           }
 
-          const select = guid => {
+          // Message IDs in the order they appear in the main flow, for selecting a range
+          const order = [...elements.keys()];
+          const position = new Map(order.map((guid, index) => [guid, index]));
+          let selection = new Set();
+          let anchor = null;
+
+          const show = () => {
             document.querySelectorAll('.ie-selected').forEach(e => e.classList.remove('ie-selected'));
-            (elements.get(guid) || []).forEach(e => e.classList.add('ie-selected'));
+            for (const guid of selection) (elements.get(guid) || []).forEach(e => e.classList.add('ie-selected'));
+          };
+          const select = guids => {
+            selection = new Set(guids || []);
+            anchor = selection.size ? [...selection][selection.size - 1] : null;
+            show();
+          };
+          const range = (from, to) => {
+            const a = position.get(from), b = position.get(to);
+            if (a === undefined || b === undefined) return [to];
+            return order.slice(Math.min(a, b), Math.max(a, b) + 1);
+          };
+          const report = () => {
+            const guids = order.filter(guid => selection.has(guid));
+            window.webkit.messageHandlers.review.postMessage({ guids });
+          };
+          // The message in the main flow that holds the element, not a reply shown inside it
+          const outermost = target => {
+            let element = target && target.closest ? target.closest('div.message') : null;
+            while (element && element.parentElement && element.parentElement.closest('div.message')) {
+              element = element.parentElement.closest('div.message');
+            }
+            return element && element.dataset.guid ? element.dataset.guid : null;
           };
 
+          // Dragging from one message onto another selects every message between them
+          let drag = null;
+          let scroller = null;
+          const extend = (x, y) => {
+            const guid = outermost(document.elementFromPoint(x, y));
+            if (!guid || !drag) return;
+            if (!drag.active) {
+              if (guid === drag.from) return;
+              drag.active = true;
+              document.body.classList.add('ie-dragging');
+              window.getSelection().removeAllRanges();
+            }
+            selection = new Set([...drag.base, ...range(drag.from, guid)]);
+            show();
+          };
+          document.addEventListener('mousedown', event => {
+            if (event.button !== 0 || event.shiftKey || event.target.closest('a, video, audio')) return;
+            const from = outermost(event.target);
+            if (from) drag = { from, active: false, base: event.metaKey ? [...selection] : [], x: 0, y: 0, speed: 0 };
+          });
+          document.addEventListener('mousemove', event => {
+            if (!drag) return;
+            drag.x = event.clientX;
+            drag.y = event.clientY;
+            extend(drag.x, drag.y);
+            // Near the top or bottom edge, keep scrolling while the button is held
+            const edge = 48;
+            drag.speed = drag.y < edge ? -(edge - drag.y) / 2
+              : drag.y > window.innerHeight - edge ? (drag.y - (window.innerHeight - edge)) / 2 : 0;
+            if (drag.active && drag.speed && !scroller) {
+              scroller = setInterval(() => {
+                if (!drag || !drag.speed) { clearInterval(scroller); scroller = null; return; }
+                window.scrollBy(0, drag.speed);
+                extend(drag.x, drag.y);
+              }, 16);
+            }
+          });
+          // A button released outside the window never reports its mouseup
+          window.addEventListener('blur', () => {
+            if (drag && drag.active) { document.body.classList.remove('ie-dragging'); report(); }
+            drag = null;
+          });
+          let dragged = false;
+          document.addEventListener('mouseup', () => {
+            if (drag && drag.active) {
+              anchor = drag.from;
+              dragged = true;
+              document.body.classList.remove('ie-dragging');
+              report();
+            }
+            drag = null;
+          });
+
           document.addEventListener('click', event => {
+            // The click that ends a drag is not a new choice
+            if (dragged) { dragged = false; return; }
             if (event.target.closest('a, video, audio')) return;
-            if (String(window.getSelection())) return;
+            if (String(window.getSelection()) && !event.shiftKey) return;
             const element = event.target.closest('div.message');
             const guid = element && element.dataset.guid ? element.dataset.guid : null;
-            select(guid);
-            window.webkit.messageHandlers.review.postMessage({ guid });
+            if (guid && event.shiftKey && anchor) {
+              window.getSelection().removeAllRanges();
+              selection = new Set([...(event.metaKey ? selection : []), ...range(anchor, guid)]);
+            } else if (guid && event.metaKey) {
+              if (selection.has(guid)) selection.delete(guid); else selection.add(guid);
+              anchor = guid;
+            } else {
+              selection = new Set(guid ? [guid] : []);
+              anchor = guid;
+            }
+            show();
+            report();
           });
 
           window.__review = {
@@ -189,7 +284,7 @@ final class TranscriptController: NSObject, WKNavigationDelegate, WKScriptMessag
             focus(guid) {
               const element = (elements.get(guid) || [])[0];
               if (!element) return;
-              select(guid);
+              select([guid]);
               element.scrollIntoView({ block: 'center' });
               element.classList.remove('ie-flash');
               void element.offsetWidth;

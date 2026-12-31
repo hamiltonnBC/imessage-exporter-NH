@@ -1,4 +1,5 @@
 import ExporterKit
+import UniformTypeIdentifiers
 import SwiftUI
 
 /// The state of the library: the open export, search, the transcript on screen, and tags.
@@ -30,6 +31,12 @@ final class LibraryModel {
     private(set) var indexing: (done: Int, total: Int)?
     /// The transcript in the viewer.
     private(set) var opened: Conversation?
+    /// The IDs of the messages selected in the transcript, in the order they appear.
+    private(set) var selection: [String] = []
+    /// The excerpt just saved from the selection, until the selection changes.
+    private(set) var lastExcerpt: TranscriptExcerpt.Result?
+    /// The tags on each message of the open conversation.
+    private var tagsByGuid: [String: [Int64]] = [:]
     /// The transcript being exported as a reversed copy, while its sheet is up.
     var fileToReverse: URL?
     private(set) var selected: MessageDetail?
@@ -43,8 +50,8 @@ final class LibraryModel {
 
     func load() async {
         guard library == nil else { return }
-        viewer.onSelect = { [weak self] guid in
-            Task { await self?.select(guid) }
+        viewer.onSelect = { [weak self] guids in
+            Task { await self?.selectionChanged(guids) }
         }
         await attempt {
             let library = try Library()
@@ -204,10 +211,14 @@ final class LibraryModel {
     private func closeTranscript() {
         opened = nil
         selected = nil
+        selection = []
+        lastExcerpt = nil
         viewer.clear()
     }
 
     func select(_ guid: String?) async {
+        selection = guid.map { [$0] } ?? []
+        lastExcerpt = nil
         guard let guid else {
             selected = nil
             return
@@ -215,13 +226,61 @@ final class LibraryModel {
         await attempt { selected = try await library?.detail(guid: guid) }
     }
 
+    /// The user changed which messages are selected in the transcript.
+    private func selectionChanged(_ guids: [String]) async {
+        if guids.count > 1 {
+            selection = guids
+            selected = nil
+            lastExcerpt = nil
+        } else {
+            await select(guids.first)
+        }
+    }
+
     func deselect() {
         selected = nil
-        viewer.select(nil)
+        selection = []
+        lastExcerpt = nil
+        viewer.select([])
+    }
+
+    /// How many of the selected messages have the tag.
+    func selectedCount(with tag: Tag) -> Int {
+        selection.count { tagsByGuid[$0]?.contains(tag.id) ?? false }
+    }
+
+    // MARK: Excerpts
+
+    /// Ask where to save the selected messages, then write them as a page of their own.
+    func exportExcerpt() {
+        guard let current, let opened, !selection.isEmpty else { return }
+        let folder = URL(filePath: current.path)
+        let file = folder.appending(path: opened.filename)
+        let panel = NSSavePanel()
+        panel.message = "Save the \(selection.count == 1 ? "selected message" : "\(selection.count.formatted()) selected messages") as a page of their own"
+        panel.nameFieldStringValue = file.deletingPathExtension().lastPathComponent + TranscriptExcerpt.suffix + ".html"
+        panel.directoryURL = folder
+        panel.allowedContentTypes = [.html]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        let guids = Set(selection)
+        Task {
+            await attempt {
+                let labels = await pills(for: opened).mapValues { pills in
+                    pills.map { TranscriptExcerpt.Label(name: $0.n, color: $0.c) }
+                }
+                let notes = try await library?.notesByMessage(conversationID: opened.id) ?? [:]
+                lastExcerpt = try await Task.detached {
+                    try TranscriptExcerpt.export(from: file, guids: guids, to: destination, tags: labels, notes: notes)
+                }.value
+            }
+        }
     }
 
     private func pills(for conversation: Conversation) async -> [String: [TranscriptController.Pill]] {
         let byMessage = (try? await library?.tagsByMessage(conversationID: conversation.id)) ?? [:]
+        tagsByGuid = byMessage
         let tags = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0) })
         return byMessage.mapValues { ids in
             ids.compactMap { tags[$0] }.map {
@@ -255,6 +314,15 @@ final class LibraryModel {
     }
 
     func toggle(_ tag: Tag) async {
+        if selection.count > 1 {
+            // Add it to all of them, unless they all have it already
+            let on = selectedCount(with: tag) < selection.count
+            await attempt {
+                try await library?.setTag(tag.id, on: on, guids: selection)
+                try await tagsChanged()
+            }
+            return
+        }
         guard let selected else { return }
         await attempt {
             try await library?.setTag(tag.id, on: !selected.tagIDs.contains(tag.id), guid: selected.guid)
@@ -277,9 +345,9 @@ final class LibraryModel {
             if let id = draft.id {
                 try await library?.updateTag(id, name: draft.name, color: draft.color.rawValue)
             } else if let id = try await library?.createTag(name: draft.name, color: draft.color.rawValue),
-                let selected, draft.applyToSelection
+                draft.applyToSelection
             {
-                try await library?.setTag(id, on: true, guid: selected.guid)
+                try await library?.setTag(id, on: true, guids: selection)
             }
             try await tagsChanged()
             return nil

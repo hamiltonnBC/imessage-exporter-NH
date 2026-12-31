@@ -31,10 +31,13 @@ struct ViewerPane: View {
             } else {
                 ContentUnavailableView(
                     "No Conversation Selected", systemImage: "text.bubble",
-                    description: Text("Choose a conversation or a search result to read it here. Click a message to tag it."))
+                    description: Text("Choose a conversation or a search result to read it here. Click a message to tag it. Shift-click or drag across messages to select several."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if let selected = model.selected {
+            if model.selection.count > 1 {
+                Divider()
+                SelectionBar(model: model)
+            } else if let selected = model.selected {
                 Divider()
                 MessageBar(model: model, message: selected)
                     .id(selected.guid)
@@ -126,6 +129,8 @@ private struct MessageBar: View {
                     NSPasteboard.general.setString(message.body, forType: .string)
                 }
                 .help("Copy the message’s text")
+                Button("Export Excerpt", systemImage: "square.and.arrow.up", action: model.exportExcerpt)
+                    .help("Save this message as a page of its own (⌘E)")
                 Button("Deselect", systemImage: "xmark", action: model.deselect)
                     .keyboardShortcut(.cancelAction)
                     .help("Deselect the message")
@@ -159,6 +164,7 @@ private struct MessageBar: View {
             TextField("Add a note", text: $note, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...4)
+            ExcerptSaved(result: model.lastExcerpt)
         }
         .padding(14)
         .background(.bar)
@@ -179,6 +185,95 @@ private struct MessageBar: View {
         .sheet(item: $draft) { draft in
             TagEditor(draft: draft, save: model.save)
         }
+    }
+}
+
+/// Tags and export for several selected messages.
+private struct SelectionBar: View {
+    let model: LibraryModel
+
+    @State private var draft: TagDraft?
+
+    var body: some View {
+        let count = model.selection.count
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(count.formatted()) messages selected").fontWeight(.semibold)
+                Spacer()
+                Button("Export Excerpt…", systemImage: "square.and.arrow.up", action: model.exportExcerpt)
+                    .help("Save the selected messages as a page of their own (⌘E)")
+                Button("Deselect", systemImage: "xmark", action: model.deselect)
+                    .keyboardShortcut(.cancelAction)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Deselect the messages")
+            }
+
+            FlowLayout {
+                ForEach(Array(model.tags.enumerated()), id: \.element.id) { index, tag in
+                    let tagged = model.selectedCount(with: tag)
+                    Button {
+                        Task { await model.toggle(tag) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            TagChip(tag: tag, isOn: tagged == count)
+                            // Some, but not all, of the selected messages have it
+                            if tagged > 0 && tagged < count {
+                                Text("\(tagged) of \(count)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .modifier(NumberShortcut(index: index))
+                    .accessibilityAddTraits(tagged == count ? .isSelected : [])
+                }
+                Button {
+                    draft = TagDraft(applyToSelection: true)
+                } label: {
+                    Label("New Tag", systemImage: "plus")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.quaternary, in: .capsule)
+                }
+                .buttonStyle(.plain)
+            }
+            Text("A tag goes on all \(count.formatted()) messages. Click it again to take it off them.")
+                .font(.caption).foregroundStyle(.secondary)
+            ExcerptSaved(result: model.lastExcerpt)
+        }
+        .padding(14)
+        .background(.bar)
+        .sheet(item: $draft) { draft in
+            TagEditor(draft: draft, save: model.save)
+        }
+    }
+}
+
+/// Says where an excerpt went.
+private struct ExcerptSaved: View {
+    let result: TranscriptExcerpt.Result?
+
+    var body: some View {
+        if let result {
+            HStack(spacing: 8) {
+                Label(text(result), systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([result.file]) }
+                Button("Open") { NSWorkspace.shared.open(result.file) }
+            }
+            .font(.callout)
+            .controlSize(.small)
+        }
+    }
+
+    private func text(_ result: TranscriptExcerpt.Result) -> String {
+        var text = "Saved \(result.messages.formatted()) \(result.messages == 1 ? "message" : "messages") as “\(result.file.lastPathComponent)”"
+        if result.attachmentsCopied > 0 { text += ", with \(result.attachmentsCopied.formatted()) attachments" }
+        if result.attachmentsMissing > 0 { text += ". \(result.attachmentsMissing.formatted()) attachments could not be copied" }
+        return text
     }
 }
 

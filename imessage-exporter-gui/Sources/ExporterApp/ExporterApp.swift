@@ -12,6 +12,9 @@ struct ExporterApp: App {
         .defaultSize(width: 1240, height: 800)
         .commands {
             CommandGroup(replacing: .importExport) {
+                Button("Export Selected Messages…") { delegate.model.exportExcerpt() }
+                    .keyboardShortcut("e")
+                    .disabled(delegate.model.selection.isEmpty)
                 Button("Export Reversed Copy…") { delegate.model.reverseOpened() }
                     .disabled(delegate.model.opened == nil)
             }

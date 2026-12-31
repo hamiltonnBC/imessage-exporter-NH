@@ -28,6 +28,8 @@ After an export finishes, click **Review in Library**. To review an older HTML e
 - **Search** finds messages that contain every word you type. A word matches from its start, so `leas` finds "lease". Put a phrase in double quotes to match it exactly.
 - **Click a message** in a conversation to tag it or add a note. Press ⌘1 to ⌘9 to toggle your first nine tags.
 - **Tags and notes belong to the message**, not to the export. They reappear when you export the same messages again.
+- **Select several messages**: click one, ⌘-click to add or remove one, ⇧-click to take everything up to it, or drag from one message down across others. A tag then goes on all of them at once.
+- **Export Excerpt** (⌘E) saves the selected messages as a page of their own, `<name>_excerpt.html`, that looks like the original, with your tags and notes on the messages, a notice headed EXCERPT at the top, and a line wherever messages were left out. Saved outside the export's folder, it takes its photos along in a `<name>_files` folder. The library and Combine Exports skip excerpts.
 - **Export Reversed Copy**, in the viewer's More menu and the File menu, saves a copy of a one-to-one conversation with the two sides swapped, as `<name>_reversed.html` beside the original. A notice headed REVERSED VERSION at the top of the copy says what was and wasn't changed. The library and Combine Exports skip these copies.
 
 ### The library database
