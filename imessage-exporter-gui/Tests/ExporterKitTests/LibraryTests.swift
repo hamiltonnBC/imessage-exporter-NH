@@ -118,6 +118,26 @@ private func page(_ messages: String...) -> Data {
         #expect(try await library.search(query).total == 1)
     }
 
+    @Test func groupsOfConversations() async throws {
+        let (library, folder) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let family = try await library.saveGroup(name: " Family ", color: "green", members: ["Sam Lee", "Gone"])
+        #expect(try await library.groups() == [
+            ConversationGroup(id: family, name: "Family", color: "green", members: ["Sam Lee", "Gone"])
+        ])
+        await #expect(throws: DatabaseError.self) {
+            try await library.saveGroup(name: "family", color: "red", members: [])
+        }
+        try await library.setMember("Jane Doe (+15551111111)", of: family, on: true)
+        try await library.setMember("Gone", of: family, on: false)
+        try await library.saveGroup(name: "Work", color: "blue", members: ["Sam Lee"])
+        #expect(try await library.groups().map(\.members) == [["Sam Lee", "Jane Doe (+15551111111)"], ["Sam Lee"]])
+        try await library.saveGroup(id: family, name: "Relatives", color: "teal", members: ["Sam Lee"])
+        #expect(try await library.groups().map(\.name) == ["Relatives", "Work"])
+        try await library.deleteGroup(family)
+        #expect(try await library.groups().map(\.name) == ["Work"])
+    }
+
     @Test func totalsForEachConversation() async throws {
         let (library, folder) = try makeLibrary()
         defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }

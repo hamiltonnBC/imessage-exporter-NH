@@ -152,6 +152,26 @@ private struct PeoplePicker: View {
             TextField("Find a person or group chat", text: $text)
                 .textFieldStyle(.roundedBorder)
                 .padding(10)
+            if !model.groups.isEmpty {
+                // Choose everyone in a group at once
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text("Groups").foregroundStyle(.secondary)
+                        ForEach(model.groups) { group in
+                            Button {
+                                model.filters.conversationIDs = Set(
+                                    model.conversations.filter { group.members.contains($0.title) }.map(\.id))
+                            } label: {
+                                GroupChip(group: group)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Choose the conversations in “\(group.name)”")
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                }
+            }
             Divider()
             List(shown) { conversation in
                 Toggle(isOn: binding(for: conversation.id)) {

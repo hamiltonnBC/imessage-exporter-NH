@@ -97,7 +97,16 @@ struct InsightsPane: View {
 
     var body: some View {
         let stats = model.stats
-        if stats.isEmpty {
+        if stats.isEmpty, let group = model.groups.first(where: { $0.id == model.insightsGroup }) {
+            ContentUnavailableView {
+                Label("Nothing in “\(group.name)” Here", systemImage: "person.2")
+            } description: {
+                Text("None of this group’s conversations are in the open export.")
+            } actions: {
+                Button("Show All Conversations") { model.insightsGroup = nil }
+            }
+            .task(id: model.insightsGroup) { try? await model.refreshInsights() }
+        } else if stats.isEmpty {
             if model.indexing == nil {
                 ContentUnavailableView(
                     "Nothing to Compare Yet", systemImage: "chart.bar.xaxis",
@@ -108,6 +117,13 @@ struct InsightsPane: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    if !model.groups.isEmpty {
+                        Picker("Show", selection: $model.insightsGroup) {
+                            Text("All conversations").tag(Int64?.none)
+                            ForEach(model.groups) { Text($0.name).tag(Int64?.some($0.id)) }
+                        }
+                        .fixedSize()
+                    }
                     Totals(stats: stats)
                     if model.timeline.count > 1 {
                         Timeline(months: model.timeline)
@@ -117,6 +133,7 @@ struct InsightsPane: View {
                 .padding(16)
             }
             .background(Color(nsColor: .controlBackgroundColor))
+            .task(id: model.insightsGroup) { try? await model.refreshInsights() }
         }
     }
 }

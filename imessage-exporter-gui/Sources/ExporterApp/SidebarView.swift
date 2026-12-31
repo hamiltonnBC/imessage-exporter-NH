@@ -6,6 +6,8 @@ struct SidebarView: View {
 
     @State private var draft: TagDraft?
     @State private var tagToDelete: Tag?
+    @State private var groupDraft: GroupDraft?
+    @State private var groupToDelete: ConversationGroup?
 
     var body: some View {
         List(selection: $model.section) {
@@ -24,6 +26,29 @@ struct SidebarView: View {
                 Label("Tagged & Notes", systemImage: "bookmark")
                     .badge(model.savedCount)
                     .tag(LibraryModel.Section.saved)
+            }
+            Section("Groups") {
+                ForEach(model.groups) { group in
+                    Label {
+                        Text(group.name)
+                    } icon: {
+                        Image(systemName: "person.2.fill")
+                            .foregroundStyle(TagColor(stored: group.color).color)
+                    }
+                    .badge(model.memberCount(group))
+                    .tag(LibraryModel.Section.group(group.id))
+                    .contextMenu {
+                        Button("Edit Group…") { groupDraft = GroupDraft(group) }
+                        Button("Delete Group…", role: .destructive) { groupToDelete = group }
+                    }
+                }
+                Button {
+                    groupDraft = GroupDraft()
+                } label: {
+                    Label("New Group…", systemImage: "plus")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
             }
             Section("Tags") {
                 ForEach(model.tags) { tag in
@@ -54,6 +79,20 @@ struct SidebarView: View {
         }
         .sheet(item: $draft) { draft in
             TagEditor(draft: draft, save: model.save)
+        }
+        .sheet(item: $groupDraft) { draft in
+            GroupEditor(draft: draft, conversations: model.conversations, save: model.save)
+        }
+        .confirmationDialog(
+            "Delete the group “\(groupToDelete?.name ?? "")”?",
+            isPresented: .init(get: { groupToDelete != nil }, set: { if !$0 { groupToDelete = nil } }),
+            presenting: groupToDelete
+        ) { group in
+            Button("Delete Group", role: .destructive) {
+                Task { await model.delete(group) }
+            }
+        } message: { _ in
+            Text("Its conversations, tags and notes are kept.")
         }
         .confirmationDialog(
             "Delete the tag “\(tagToDelete?.name ?? "")”?",

@@ -8,6 +8,7 @@ final class LibraryModel {
     enum Section: Hashable {
         case export, combine, conversations, insights, saved
         case tag(Int64)
+        case group(Int64)
     }
 
     var section: Section? = .conversations
@@ -25,6 +26,9 @@ final class LibraryModel {
     private(set) var current: ExportFolder?
     private(set) var conversations: [Conversation] = []
     private(set) var tags: [Tag] = []
+    private(set) var groups: [ConversationGroup] = []
+    /// The group the Insights screen is limited to, or `nil` for every conversation.
+    var insightsGroup: Int64?
     private(set) var savedCount = 0
     /// Messages for the selected sidebar tag, or all tagged messages.
     private(set) var saved: [MessageHit] = []
@@ -71,6 +75,7 @@ final class LibraryModel {
                 await show(export)
             }
             try await refreshTags()
+            groups = try await library.groups()
         }
         hasLoaded = true
     }
@@ -169,8 +174,73 @@ final class LibraryModel {
     /// Load the totals, if the Insights screen is showing.
     func refreshInsights() async throws {
         guard section == .insights, let current, let library else { return }
-        stats = try await library.stats(exportID: current.id)
-        timeline = try await library.timeline(exportID: current.id)
+        if insightsGroup != nil, !groups.contains(where: { $0.id == insightsGroup }) { insightsGroup = nil }
+        let all = try await library.stats(exportID: current.id)
+        if let group = groups.first(where: { $0.id == insightsGroup }) {
+            stats = all.filter { group.members.contains($0.title) }
+            timeline = try await library.timeline(exportID: current.id, conversationIDs: Set(stats.map(\.id)))
+        } else {
+            stats = all
+            timeline = try await library.timeline(exportID: current.id)
+        }
+    }
+
+    // MARK: Groups
+
+    /// Whether the list shows conversations: all of them, or one group's.
+    var isListSection: Bool {
+        if case .group = section { true } else { section == .conversations }
+    }
+
+    /// The group chosen in the sidebar.
+    var currentGroup: ConversationGroup? {
+        guard case .group(let id) = section else { return nil }
+        return groups.first { $0.id == id }
+    }
+
+    /// The conversations in the list: the chosen group's, or all of them.
+    var listedConversations: [Conversation] {
+        guard let group = currentGroup else { return conversations }
+        return conversations.filter { group.members.contains($0.title) }
+    }
+
+    func groups(for title: String) -> [ConversationGroup] {
+        groups.filter { $0.members.contains(title) }
+    }
+
+    /// How many of the group's conversations the open export has.
+    func memberCount(_ group: ConversationGroup) -> Int {
+        conversations.count { group.members.contains($0.title) }
+    }
+
+    /// Create or update a group. Returns a message if the name can't be used.
+    func save(_ draft: GroupDraft) async -> String? {
+        do {
+            guard let library else { return nil }
+            let id = try await library.saveGroup(
+                id: draft.id, name: draft.name, color: draft.color.rawValue, members: draft.members)
+            groups = try await library.groups()
+            if draft.id == nil { section = .group(id) }
+            try await refreshInsights()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func setMember(_ conversation: Conversation, of group: ConversationGroup, on: Bool) async {
+        await attempt {
+            try await library?.setMember(conversation.title, of: group.id, on: on)
+            groups = try await library?.groups() ?? []
+        }
+    }
+
+    func delete(_ group: ConversationGroup) async {
+        await attempt {
+            try await library?.deleteGroup(group.id)
+            if section == .group(group.id) { section = .conversations }
+            groups = try await library?.groups() ?? []
+        }
     }
 
     // MARK: Search
@@ -178,7 +248,7 @@ final class LibraryModel {
     /// Everything the search depends on. The view searches again when it changes.
     var searchKey: [AnyHashable] {
         [
-            searchText, current?.id, filters, sort, section,
+            searchText, current?.id, filters, sort, section, currentGroup?.members,
         ]
     }
 
@@ -188,7 +258,7 @@ final class LibraryModel {
 
     /// Whether the list shows messages that match, in place of every conversation.
     var showsResults: Bool {
-        section == .conversations && (isSearching || filters.isActive)
+        isListSection && (isSearching || filters.isActive)
     }
 
     func runSearch() async {
@@ -198,6 +268,15 @@ final class LibraryModel {
         }
         var query = SearchQuery(text: searchText, exportID: current.id)
         filters.apply(to: &query, conversations: conversations)
+        if currentGroup != nil {
+            // Stay inside the group chosen in the sidebar
+            let members = Set(listedConversations.map(\.id))
+            query.conversationIDs = query.conversationIDs.isEmpty ? members : query.conversationIDs.intersection(members)
+            guard !query.conversationIDs.isEmpty else {
+                results = SearchResults()
+                return
+            }
+        }
         query.sort = sort
         await attempt { results = try await library.search(query) }
     }

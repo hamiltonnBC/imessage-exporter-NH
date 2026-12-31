@@ -43,6 +43,7 @@ struct LibraryView: View {
     private var title: String {
         switch model.section {
         case .insights: "Insights"
+        case .group(let id): model.groups.first { $0.id == id }?.name ?? "Group"
         case .saved: "Tagged & Notes"
         case .tag(let id): model.tags.first { $0.id == id }?.name ?? "Tag"
         default: "Conversations"
@@ -52,6 +53,7 @@ struct LibraryView: View {
     private var searchPrompt: String {
         switch model.section {
         case .conversations: "Search all messages"
+        case .group: "Search this group"
         case .insights: "Filter conversations"
         default: "Filter these messages"
         }
@@ -78,10 +80,11 @@ private struct EmptyLibrary: View {
 
 private struct ListPane: View {
     @Bindable var model: LibraryModel
+    @State private var groupDraft: GroupDraft?
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.section == .conversations && !model.conversations.isEmpty {
+            if model.isListSection && !model.listedConversations.isEmpty {
                 FilterBar(model: model)
                 Divider()
             }
@@ -99,10 +102,13 @@ private struct ListPane: View {
         .onChange(of: model.rowSelection) { _, row in
             if let row { Task { await model.activate(row: row) } }
         }
+        .sheet(item: $groupDraft) { draft in
+            GroupEditor(draft: draft, conversations: model.conversations, save: model.save)
+        }
     }
 
     @ViewBuilder private var content: some View {
-        if model.section == .conversations {
+        if model.isListSection {
             if let results = model.results {
                 let conversations = matchingConversations
                 if results.hits.isEmpty && conversations.isEmpty {
@@ -117,7 +123,7 @@ private struct ListPane: View {
                     List(selection: $model.rowSelection) {
                         if !conversations.isEmpty {
                             Section("Conversations") {
-                                ForEach(conversations) { ConversationRow(conversation: $0).tag("c\($0.id)") }
+                                ForEach(conversations) { row($0) }
                             }
                         }
                         if !results.hits.isEmpty {
@@ -129,6 +135,16 @@ private struct ListPane: View {
                         }
                     }
                 }
+            } else if let group = model.currentGroup, model.listedConversations.isEmpty {
+                ContentUnavailableView {
+                    Label("No Conversations in “\(group.name)”", systemImage: "person.2")
+                } description: {
+                    Text(group.members.isEmpty
+                        ? "Add the people who belong together, then read and search them as one."
+                        : "None of this group’s conversations are in the open export.")
+                } actions: {
+                    Button("Choose Conversations…") { groupDraft = GroupDraft(group) }
+                }
             } else if model.conversations.isEmpty {
                 if model.indexing == nil {
                     ContentUnavailableView(
@@ -138,9 +154,7 @@ private struct ListPane: View {
                     Spacer()
                 }
             } else {
-                List(model.conversations, selection: $model.rowSelection) {
-                    ConversationRow(conversation: $0).tag("c\($0.id)")
-                }
+                List(model.listedConversations, selection: $model.rowSelection) { row($0) }
             }
         } else {
             let messages = filteredSaved
@@ -160,9 +174,30 @@ private struct ListPane: View {
         }
     }
 
+    /// A conversation's row, with a menu for putting it in groups.
+    private func row(_ conversation: Conversation) -> some View {
+        ConversationRow(conversation: conversation, groups: model.groups(for: conversation.title))
+            .tag("c\(conversation.id)")
+            .contextMenu {
+                Menu("Groups") {
+                    ForEach(model.groups) { group in
+                        let isMember = group.members.contains(conversation.title)
+                        Button {
+                            Task { await model.setMember(conversation, of: group, on: !isMember) }
+                        } label: {
+                            Text(group.name)
+                            if isMember { Image(systemName: "checkmark") }
+                        }
+                    }
+                    if !model.groups.isEmpty { Divider() }
+                    Button("New Group…") { groupDraft = GroupDraft(members: [conversation.title]) }
+                }
+            }
+    }
+
     private var matchingConversations: [Conversation] {
         model.isSearching && !model.filters.isActive
-            ? model.conversations.filter { $0.title.localizedCaseInsensitiveContains(model.searchText) } : []
+            ? model.listedConversations.filter { $0.title.localizedCaseInsensitiveContains(model.searchText) } : []
     }
 
     /// Lengths matter to someone who is filtering or sorting by them.
@@ -189,14 +224,20 @@ private struct ListPane: View {
 
 private struct ConversationRow: View {
     let conversation: Conversation
+    var groups: [ConversationGroup] = []
 
     var body: some View {
         HStack(spacing: 10) {
             Avatar(title: conversation.title)
             VStack(alignment: .leading, spacing: 2) {
                 Text(conversation.title).fontWeight(.medium).lineLimit(1)
-                Text("\(conversation.messageCount.formatted()) \(conversation.messageCount == 1 ? "message" : "messages")")
-                    .font(.callout).foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Text("\(conversation.messageCount.formatted()) \(conversation.messageCount == 1 ? "message" : "messages")")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .layoutPriority(1)
+                    ForEach(groups) { GroupChip(group: $0) }
+                }
+                .lineLimit(1)
             }
             Spacer(minLength: 8)
             Text(DisplayDate.day(conversation.lastSentAt))

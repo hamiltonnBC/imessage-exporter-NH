@@ -57,6 +57,16 @@ public struct MonthCount: Identifiable, Hashable, Sendable {
     public var id: String { month }
 }
 
+/// Conversations the user has put together under a name, such as "Family".
+public struct ConversationGroup: Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public var name: String
+    public var color: String
+    /// The titles of its conversations: their file names without `.html`. Titles, so that a
+    /// group keeps its members when an export is made again or another export is opened.
+    public var members: Set<String>
+}
+
 public struct Tag: Identifiable, Hashable, Sendable {
     public let id: Int64
     public var name: String
@@ -219,6 +229,24 @@ public actor Library {
                     ALTER TABLE messages ADD COLUMN attachment_bytes INTEGER NOT NULL DEFAULT 0;
                     UPDATE conversations SET file_modified = 0;
                     PRAGMA user_version = 2;
+                    """)
+            }
+        }
+        if version < 3 {
+            try db.transaction {
+                try db.script("""
+                    CREATE TABLE conversation_groups (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                        color TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                    CREATE TABLE conversation_group_members (
+                        group_id INTEGER NOT NULL REFERENCES conversation_groups(id) ON DELETE CASCADE,
+                        conversation TEXT NOT NULL,
+                        PRIMARY KEY (group_id, conversation)
+                    ) WITHOUT ROWID;
+                    PRAGMA user_version = 3;
                     """)
             }
         }
@@ -587,6 +615,66 @@ public actor Library {
 
     private static func ids(_ list: String?) -> [Int64] {
         list?.split(separator: ",").compactMap { Int64($0) } ?? []
+    }
+
+    // MARK: Groups of conversations
+
+    public func groups() throws -> [ConversationGroup] {
+        let members = try db.rows("SELECT group_id, conversation FROM conversation_group_members") {
+            ($0.int(0), $0.text(1))
+        }
+        let byGroup = Dictionary(grouping: members, by: \.0).mapValues { Set($0.map(\.1)) }
+        return try db.rows("SELECT id, name, color FROM conversation_groups ORDER BY name COLLATE NOCASE") {
+            ConversationGroup(id: $0.int(0), name: $0.text(1), color: $0.text(2), members: byGroup[$0.int(0)] ?? [])
+        }
+    }
+
+    /// Create a group, or change the one with the given ID. Returns its ID.
+    @discardableResult
+    public func saveGroup(id: Int64? = nil, name: String, color: String, members: Set<String>) throws -> Int64 {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw DatabaseError(message: "Enter a name for the group.") }
+        let taken = try db.rows("SELECT id FROM conversation_groups WHERE name = ?", [name]) { $0.int(0) }
+        guard taken.allSatisfy({ $0 == id }) else {
+            throw DatabaseError(message: "A group named “\(name)” already exists.")
+        }
+        return try db.transaction {
+            let group: Int64
+            if let id {
+                try db.run("UPDATE conversation_groups SET name = ?, color = ? WHERE id = ?", [name, color, id])
+                try db.run("DELETE FROM conversation_group_members WHERE group_id = ?", [id])
+                group = id
+            } else {
+                group = try db.run("INSERT INTO conversation_groups (name, color) VALUES (?, ?)", [name, color])
+            }
+            for member in members {
+                try db.run(
+                    "INSERT INTO conversation_group_members (group_id, conversation) VALUES (?, ?)",
+                    [group, member])
+            }
+            return group
+        }
+    }
+
+    /// Put a conversation in a group, or take it out.
+    public func setMember(_ conversation: String, of groupID: Int64, on: Bool) throws {
+        if on {
+            try db.run(
+                "INSERT OR IGNORE INTO conversation_group_members (group_id, conversation) VALUES (?, ?)",
+                [groupID, conversation])
+        } else {
+            try db.run(
+                "DELETE FROM conversation_group_members WHERE group_id = ? AND conversation = ?",
+                [groupID, conversation])
+        }
+    }
+
+    /// Delete a group. Its conversations are kept.
+    public func deleteGroup(_ id: Int64) throws {
+        try db.transaction {
+            try db.run("DELETE FROM conversation_group_members WHERE group_id = ?", [id])
+            try db.run("DELETE FROM conversation_groups WHERE id = ?", [id])
+        }
     }
 
     // MARK: Tags

@@ -26,6 +26,7 @@ By default, the build has an ad-hoc signature that changes every time, so you ma
 After an export finishes, click **Review in Library**. To review an older HTML export, choose **Open Export Folder** from the menu at the bottom of the sidebar. The library can't show plain text exports.
 
 - **Search** finds messages that contain every word you type. A word matches from its start, so `leas` finds "lease". Put a phrase in double quotes to match it exactly.
+- **Groups** put conversations that belong together under a name and a color, such as Family or Work. Make one with New Group in the sidebar, or right-click a conversation and choose Groups. Click a group to see only its conversations and to search only them; choose a group in the filters or in Insights to limit those to it. A group remembers conversations by file name, so it survives a new export.
 - **Filters**, above the conversation list, narrow messages with or without search words: the conversations to look in (one, several or all), who sent it, a minimum length in characters, a date range, the time of day, and whether it has a photo or file, has a link, or is tagged or noted. Results can be sorted by best match, newest, oldest or longest.
 - **Insights** compares the conversations of the open export: totals, messages per month, and the conversations ranked by most messages, most photos and files, most data on disk, most text, longest messages, most back and forth, or most active days. Click a conversation to read it beside the ranking. The first time an older library is opened, every transcript is read again to count its photos and files.
 - **Click a message** in a conversation to tag it or add a note. Press ⌘1 to ⌘9 to toggle your first nine tags.
@@ -58,6 +59,7 @@ sqlite3 -header -column ~/Library/Application\ Support/iMessage\ Exporter/Librar
 | `message_tags` | Which messages have which tags |
 | `saved_messages` | A copy of every message that has a tag or a note, with the note. The copy stays readable after you delete the export |
 | `exports`, `conversations`, `messages` | The search index: export folders, their transcript files, and every message in them. `messages.attachments` and `messages.attachment_bytes` count each message's photos and files |
+| `conversation_groups`, `conversation_group_members` | Your groups, and the file name (without `.html`) of each conversation in them |
 | `messages_fts` | Full-text index of `messages.body` |
 
 - `sent_at` looks like `2023-03-08T15:26:40` and is in the time zone of the Mac that made the export.
