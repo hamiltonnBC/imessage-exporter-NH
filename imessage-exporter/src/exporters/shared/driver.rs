@@ -69,14 +69,19 @@ impl ExportState {
             .open(&orphaned_path)?;
         // `--no-progress` forces off; otherwise show only when stderr is a TTY
         // so headless invocations (CI, redirects to logfiles) stay clean.
-        let pb_enabled = config.options.show_progress && stderr().is_terminal();
+        // `--plain-progress` opts a wrapping program back in without a TTY.
+        let pb = if config.options.show_progress && config.options.plain_progress {
+            ExportProgress::plain()
+        } else {
+            ExportProgress::new(config.options.show_progress && stderr().is_terminal())
+        };
         Ok(Self {
             files: HashMap::new(),
             route: HashMap::new(),
             canonical: HashMap::new(),
             orphaned: Some(BufWriter::with_capacity(FILE_BUFFER_CAPACITY, file)),
             orphaned_path,
-            pb: ExportProgress::new(pb_enabled),
+            pb,
             spans: HashMap::new(),
             orphaned_span: None,
         })

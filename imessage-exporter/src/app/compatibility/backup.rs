@@ -1,7 +1,7 @@
 use std::{
     env::temp_dir,
     fs::File,
-    io::{BufWriter, IsTerminal, Write, copy, stdin},
+    io::{BufRead, BufWriter, IsTerminal, Write, copy, stdin},
     path::{Path, PathBuf},
 };
 
@@ -61,12 +61,26 @@ pub fn decrypt_backup(options: &Options) -> Result<Option<Backup>, RuntimeError>
     Ok(Some(backup))
 }
 
-/// Prompt the user for the backup password, reading from the controlling terminal.
+/// Read the backup password from one line of non-terminal input.
+///
+/// Returns `None` when the input is empty, so an unattended run still fails with a clear error.
+fn read_piped_password(mut input: impl BufRead) -> std::io::Result<Option<String>> {
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    // Strip only the line ending: a password can begin or end with spaces.
+    let password = line.strip_suffix('\n').unwrap_or(&line);
+    let password = password.strip_suffix('\r').unwrap_or(password);
+    Ok((!password.is_empty()).then(|| password.to_string()))
+}
+
+/// Get the backup password from piped standard input, or prompt on the controlling terminal.
 fn prompt_for_password() -> Result<String, RuntimeError> {
     if !stdin().is_terminal() {
-        return Err(RuntimeError::InvalidOptions(format!(
-            "No terminal available to prompt for the iOS backup password; pass --{OPTION_CLEARTEXT_PASSWORD} for non-interactive use."
-        )));
+        return read_piped_password(stdin().lock())?.ok_or_else(|| {
+            RuntimeError::InvalidOptions(format!(
+                "No terminal available to prompt for the iOS backup password; pipe it to standard input or pass --{OPTION_CLEARTEXT_PASSWORD} for non-interactive use."
+            ))
+        });
     }
     eprintln!("Encrypted iOS backup detected. Enter password (input hidden):");
     rpassword::prompt_password("> ").map_err(|e| {
@@ -156,5 +170,24 @@ pub fn decrypt_file(backup: &Backup, from: &Path) -> Result<PathBuf, RuntimeErro
             Ok(temp_dir)
         }
         Err(why) => Err(why.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_piped_password;
+
+    #[test]
+    fn piped_password_keeps_spaces_and_drops_line_ending() {
+        let read = |input: &str| read_piped_password(input.as_bytes()).unwrap();
+        assert_eq!(read(" pass word \n").as_deref(), Some(" pass word "));
+        assert_eq!(read("secret\r\nignored\n").as_deref(), Some("secret"));
+        assert_eq!(read("secret").as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn empty_piped_password_is_none() {
+        assert_eq!(read_piped_password(&b""[..]).unwrap(), None);
+        assert_eq!(read_piped_password(&b"\n"[..]).unwrap(), None);
     }
 }

@@ -142,6 +142,17 @@ The [releases page](https://github.com/ReagentX/imessage-exporter/releases) prov
         For received messages: time from receipt to reading on this device
         For sent messages: time from sending to delivery
 
+--contact-filenames
+        Name conversation files after contacts instead of phone numbers and emails
+        One person: `Jane Doe (+15558675309)`; groups: `Jane Doe, Sam Lee - 12`
+        People who are not in Contacts keep their number or email
+        Named group chats keep their group name
+
+--plain-progress
+        Report progress as `progress: <done>/<total>` lines on stderr
+        Intended for programs that run this binary, such as a graphical interface
+        Has no effect if --no-progress is set
+
 -h, --help
         Print help
 -V, --version

@@ -49,6 +49,8 @@ pub const OPTION_CUSTOM_CONTACTS_DB_PATH: &str = "contacts-path";
 pub const OPTION_NO_PROGRESS: &str = "no-progress";
 pub const OPTION_USE_MESSAGE_TIMES: &str = "use-message-times";
 pub const OPTION_NO_READ_RECEIPTS: &str = "no-read-receipts";
+pub const OPTION_CONTACT_FILENAMES: &str = "contact-filenames";
+pub const OPTION_PLAIN_PROGRESS: &str = "plain-progress";
 
 // Other CLI Text
 pub const SUPPORTED_FILE_TYPES: &str = "txt, html";
@@ -101,6 +103,10 @@ pub struct Options {
     pub use_message_times: bool,
     /// Whether to include the "Read by" note in exported messages.
     pub show_read_receipts: bool,
+    /// Whether to name conversation files after contacts instead of phone numbers and emails.
+    pub contact_filenames: bool,
+    /// Whether to report progress as plain lines, for programs that wrap this binary.
+    pub plain_progress: bool,
 }
 
 // Redact the cleartext backup password from debug output.
@@ -130,6 +136,8 @@ impl std::fmt::Debug for Options {
             .field("show_progress", &self.show_progress)
             .field("use_message_times", &self.use_message_times)
             .field("show_read_receipts", &self.show_read_receipts)
+            .field("contact_filenames", &self.contact_filenames)
+            .field("plain_progress", &self.plain_progress)
             .finish()
     }
 }
@@ -156,6 +164,8 @@ impl Options {
         let show_progress = !args.get_flag(OPTION_NO_PROGRESS);
         let use_message_times = args.get_flag(OPTION_USE_MESSAGE_TIMES);
         let show_read_receipts = !args.get_flag(OPTION_NO_READ_RECEIPTS);
+        let contact_filenames = args.get_flag(OPTION_CONTACT_FILENAMES);
+        let plain_progress = args.get_flag(OPTION_PLAIN_PROGRESS);
 
         // Build the export type
         let export_type: Option<ExportType> = match export_file_type {
@@ -181,6 +191,8 @@ impl Options {
                 (!show_progress, OPTION_NO_PROGRESS),
                 (use_message_times, OPTION_USE_MESSAGE_TIMES),
                 (!show_read_receipts, OPTION_NO_READ_RECEIPTS),
+                (contact_filenames, OPTION_CONTACT_FILENAMES),
+                (plain_progress, OPTION_PLAIN_PROGRESS),
             ];
             for (set, opt) in format_deps {
                 if set {
@@ -212,6 +224,8 @@ impl Options {
             (!show_progress, OPTION_NO_PROGRESS),
             (use_message_times, OPTION_USE_MESSAGE_TIMES),
             (!show_read_receipts, OPTION_NO_READ_RECEIPTS),
+            (contact_filenames, OPTION_CONTACT_FILENAMES),
+            (plain_progress, OPTION_PLAIN_PROGRESS),
         ];
         for (set, opt) in diag_conflicts {
             if diagnostic && set {
@@ -349,6 +363,8 @@ impl Options {
             show_progress,
             use_message_times,
             show_read_receipts,
+            contact_filenames,
+            plain_progress,
         })
     }
 
@@ -574,6 +590,20 @@ fn get_command() -> Command {
                 .action(ArgAction::SetTrue)
                 .display_order(18),
         )
+        .arg(
+            Arg::new(OPTION_CONTACT_FILENAMES)
+                .long(OPTION_CONTACT_FILENAMES)
+                .help("Name conversation files after contacts instead of phone numbers and emails\nOne person: `Jane Doe (+15558675309)`; groups: `Jane Doe, Sam Lee - 12`\nPeople who are not in Contacts keep their number or email\nNamed group chats keep their group name\n")
+                .action(ArgAction::SetTrue)
+                .display_order(19),
+        )
+        .arg(
+            Arg::new(OPTION_PLAIN_PROGRESS)
+                .long(OPTION_PLAIN_PROGRESS)
+                .help(format!("Report progress as `progress: <done>/<total>` lines on stderr\nIntended for programs that run this binary, such as a graphical interface\nHas no effect if --{OPTION_NO_PROGRESS} is set\n"))
+                .action(ArgAction::SetTrue)
+                .display_order(20),
+        )
 }
 
 #[cfg(test)]
@@ -611,6 +641,8 @@ impl Options {
             show_progress: false,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         }
     }
 }
@@ -663,6 +695,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -742,6 +776,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -776,6 +812,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -885,6 +923,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -927,6 +967,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -983,6 +1025,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -1017,6 +1061,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -1052,6 +1098,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -1086,6 +1134,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -1120,6 +1170,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);
@@ -1193,6 +1245,8 @@ mod arg_tests {
             show_progress: true,
             use_message_times: false,
             show_read_receipts: true,
+            contact_filenames: false,
+            plain_progress: false,
         };
 
         assert_eq!(actual, expected);

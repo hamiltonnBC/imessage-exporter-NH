@@ -173,7 +173,11 @@ impl Config {
             // Fallback if there is no name set
             None => {
                 if let Some(participants) = self.chatroom_participants.get(&chatroom.rowid) {
-                    self.filename_from_participants(participants)
+                    if self.options.contact_filenames {
+                        self.filename_from_contacts(chatroom, participants)
+                    } else {
+                        self.filename_from_participants(participants)
+                    }
                 } else {
                     eprintln!(
                         "Found error: message chat ID {} has no members!",
@@ -208,8 +212,54 @@ impl Config {
         let export_path_len = self.options.export_path.as_os_str().len();
         let max_len = MAX_LENGTH.saturating_sub(export_path_len + 1);
 
-        // Groups sort before unmapped handles; each unmapped handle counts
-        // as its own participant and shows as `UNKNOWN`.
+        let all: Vec<&str> = self
+            .distinct_participants(participants)
+            .into_iter()
+            .map(|name| name.map_or(UNKNOWN, |name| name.details.as_str()))
+            .collect();
+
+        Self::join_names(&all, max_len)
+    }
+
+    /// Build a filename from contact names, for `--contact-filenames`.
+    ///
+    /// Two contacts can share a name, and a shared filename would mix their
+    /// conversations in one file. Keep every filename unique:
+    ///
+    /// - One person: `Jane Doe (+15558675309)`, or only the address without a contact name
+    /// - Group: `Jane Doe, Sam Lee - 12`, ending in the deduplicated chat ID
+    fn filename_from_contacts(&self, chatroom: &Chat, participants: &BTreeSet<i32>) -> String {
+        let export_path_len = self.options.export_path.as_os_str().len();
+        let max_len = MAX_LENGTH.saturating_sub(export_path_len + 1);
+        let people = self.distinct_participants(participants);
+
+        let suffix = match people.as_slice() {
+            // Without a contact name, the address alone is already unique
+            [Some(name)] if name.full.trim().is_empty() => {
+                return self.filename_from_participants(participants);
+            }
+            [Some(name)] => format!(" ({})", name.details),
+            _ => format!(
+                " - {}",
+                self.real_chatrooms
+                    .get(&chatroom.rowid)
+                    .unwrap_or(&chatroom.rowid)
+            ),
+        };
+
+        let all: Vec<&str> = people
+            .into_iter()
+            .map(|name| name.map_or(UNKNOWN, Name::get_display_name))
+            .collect();
+        // Shorten the names, never the suffix that keeps the filename unique
+        Self::join_names(&all, max_len.saturating_sub(suffix.len())) + &suffix
+    }
+
+    /// Resolve handle row IDs to one entry per person, in a stable order.
+    ///
+    /// Groups sort before unmapped handles; each unmapped handle counts as its
+    /// own participant and resolves to `None`.
+    fn distinct_participants(&self, participants: &BTreeSet<i32>) -> Vec<Option<&Name>> {
         let groups: BTreeSet<Participant> = participants
             .iter()
             .map(|handle_id| match self.real_participants.get(handle_id) {
@@ -217,22 +267,26 @@ impl Config {
                 None => Participant::Handle(*handle_id),
             })
             .collect();
-        let all: Vec<&str> = groups
+        groups
             .iter()
             .map(|participant| match participant {
-                Participant::Group(group) => self
-                    .participants
-                    .get(group)
-                    .map_or(UNKNOWN, |name| name.details.as_str()),
-                Participant::Handle(_) => UNKNOWN,
+                Participant::Group(group) => self.participants.get(group),
+                Participant::Handle(_) => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// Join names with [`SEPARATOR`], replacing those that do not fit in `max_len` with a count.
+    fn join_names(all: &[&str], max_len: usize) -> String {
+        if all.is_empty() {
+            return String::new();
+        }
 
         // Add only whole names while they fit. Keep each separator whole too;
         // avoid blank entries such as (", , and 2 others").
         let mut kept = 0;
         let mut used = 0;
-        for details in &all {
+        for details in all {
             let separator = if kept == 0 { 0 } else { SEPARATOR.len() };
             if used + separator + details.len() > max_len {
                 break;
@@ -882,6 +936,87 @@ mod filename_tests {
         let filename = app.filename_from_participants(&people);
         assert_eq!(filename, "Person 10, Person 11".to_string());
         assert!(filename.len() <= MAX_LENGTH);
+    }
+
+    /// A participant with both an address and a contact name.
+    fn contact(full: &str, details: &str) -> Name {
+        Name {
+            full: full.to_string(),
+            details: details.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// An app with `--contact-filenames` set and one chat for each participant list.
+    fn contact_app(people: &[(&str, &str)], chats: &[(i32, &[i32])]) -> Config {
+        let mut options = Options::fake_options(Html);
+        options.contact_filenames = true;
+        options.export_path = PathBuf::from("/tmp");
+        let mut app = Config::fake_app(options);
+        for (id, (full, details)) in (0..).zip(people) {
+            app.participants.insert(id, contact(full, details));
+            app.real_participants.insert(id, id);
+        }
+        for (chat, members) in chats {
+            app.chatroom_participants
+                .insert(*chat, members.iter().copied().collect());
+            app.real_chatrooms.insert(*chat, *chat);
+        }
+        app
+    }
+
+    fn chat(rowid: i32) -> Chat {
+        Chat {
+            rowid,
+            ..fake_chat()
+        }
+    }
+
+    #[test]
+    fn contact_filename_for_one_person_includes_address() {
+        let app = contact_app(
+            &[("Jane Doe", "+15558675309"), ("", "+15550000000")],
+            &[(1, &[0]), (2, &[1])],
+        );
+        assert_eq!(app.filename(&chat(1)), "Jane Doe (+15558675309).html");
+        // No contact name: the address is not repeated
+        assert_eq!(app.filename(&chat(2)), "+15550000000.html");
+    }
+
+    #[test]
+    fn contact_filenames_differ_for_people_with_the_same_name() {
+        let app = contact_app(
+            &[("Jane Doe", "+15551111111"), ("Jane Doe", "+15552222222")],
+            &[(1, &[0]), (2, &[1])],
+        );
+        assert_ne!(app.filename(&chat(1)), app.filename(&chat(2)));
+    }
+
+    #[test]
+    fn contact_filename_for_group_ends_with_chat_id() {
+        let app = contact_app(
+            &[("Jane Doe", "+15551111111"), ("", "sam@example.com")],
+            &[(7, &[0, 1])],
+        );
+        assert_eq!(app.filename(&chat(7)), "Jane Doe, sam@example.com - 7.html");
+    }
+
+    #[test]
+    fn contact_filename_truncates_names_but_keeps_suffix() {
+        let long = "N".repeat(300);
+        let app = contact_app(
+            &[(&long, "+15551111111"), (&long, "+15552222222")],
+            &[(1, &[0]), (2, &[0, 1])],
+        );
+        let max_len = MAX_LENGTH - "/tmp".len() - 1;
+
+        let one = app.filename(&chat(1));
+        assert!(one.ends_with("N (+15551111111).html"), "{one}");
+        assert!(one.len() <= max_len + ".html".len(), "{one}");
+
+        let group = app.filename(&chat(2));
+        assert!(group.ends_with(" - 2.html"), "{group}");
+        assert!(group.len() <= max_len + ".html".len(), "{group}");
     }
 
     #[test]

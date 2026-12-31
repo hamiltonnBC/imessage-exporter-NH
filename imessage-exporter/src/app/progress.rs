@@ -6,13 +6,16 @@ use std::{
     cell::{Cell, RefCell},
     fmt::Display,
     io::{self, Write},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const BAR_WIDTH: usize = 20;
 const BAR_FILL: char = '#';
 const BAR_ARROW: char = '>';
 const BAR_EMPTY: char = ' ';
+
+/// Minimum time between plain progress lines, so a fast export does not flood its reader.
+const PLAIN_INTERVAL: Duration = Duration::from_millis(100);
 
 const HUMAN_COUNT_THRESHOLDS: [(u64, &str); 4] = [
     (1_000_000_000_000, "T"), // trillion
@@ -56,6 +59,10 @@ fn format_human_rate(rate: f64) -> String {
 /// `\r`-rewrite and ANSI escape spam the bar would otherwise emit.
 pub struct ExportProgress {
     enabled: bool,
+    /// Write `progress:` lines instead of drawing a terminal bar.
+    plain: bool,
+    /// When the last plain line was written.
+    last_plain: Cell<Option<Instant>>,
     length: Cell<u64>,
     position: Cell<u64>,
     start_time: Cell<Option<Instant>>,
@@ -68,10 +75,22 @@ impl ExportProgress {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
+            plain: false,
+            last_plain: Cell::new(None),
             length: Cell::new(0),
             position: Cell::new(0),
             start_time: Cell::new(None),
             message: RefCell::new(None),
+        }
+    }
+
+    /// Build a progress reporter that writes one `progress: <done>/<total>` line at a time.
+    ///
+    /// A program that wraps this binary can parse these lines without a terminal.
+    pub fn plain() -> Self {
+        Self {
+            plain: true,
+            ..Self::new(true)
         }
     }
 
@@ -101,6 +120,8 @@ impl ExportProgress {
             return;
         }
         *self.message.borrow_mut() = Some(message);
+        // Always report busy work: a video conversion can block for minutes.
+        self.last_plain.set(None);
         self.draw();
     }
 
@@ -119,8 +140,11 @@ impl ExportProgress {
             return;
         }
         self.position.set(self.length.get());
+        self.last_plain.set(None);
         self.draw();
-        eprintln!();
+        if !self.plain {
+            eprintln!();
+        }
     }
 
     /// Print a line above the bar without clobbering it.
@@ -129,7 +153,7 @@ impl ExportProgress {
     /// then redraws the bar one row below. When the bar is disabled, falls
     /// back to plain `eprintln!` so headless / log-file output is unchanged.
     pub fn println(&self, msg: impl Display) {
-        if !self.enabled {
+        if !self.enabled || self.plain {
             eprintln!("{msg}");
             return;
         }
@@ -142,8 +166,35 @@ impl ExportProgress {
         self.draw();
     }
 
+    /// Write a plain progress line to stderr, at most once per [`PLAIN_INTERVAL`].
+    fn write_plain(&self) {
+        if self
+            .last_plain
+            .get()
+            .is_some_and(|last| last.elapsed() < PLAIN_INTERVAL)
+        {
+            return;
+        }
+        self.last_plain.set(Some(Instant::now()));
+        eprintln!("{}", self.plain_line());
+    }
+
+    /// Format the current position, followed by the busy message when there is one.
+    fn plain_line(&self) -> String {
+        let (position, length) = (self.position.get(), self.length.get());
+        match self.message.borrow().as_deref() {
+            Some(message) => format!("progress: {position}/{length} {message}"),
+            None => format!("progress: {position}/{length}"),
+        }
+    }
+
     /// Render the progress bar to stderr
     fn draw(&self) {
+        if self.plain {
+            self.write_plain();
+            return;
+        }
+
         let elapsed = self
             .start_time
             .get()
@@ -222,6 +273,24 @@ mod tests {
         assert_eq!(format_with_commas(1_000), "1,000");
         assert_eq!(format_with_commas(1_000_000), "1,000,000");
         assert_eq!(format_with_commas(234_399), "234,399");
+    }
+
+    #[test]
+    fn plain_line_reports_position_and_busy_message() {
+        let progress = ExportProgress::plain();
+        progress.start(250);
+        progress.set_position(99);
+        assert_eq!(progress.plain_line(), "progress: 99/250");
+
+        progress.set_busy_style("Converting video...".to_string());
+        assert_eq!(
+            progress.plain_line(),
+            "progress: 99/250 Converting video..."
+        );
+
+        progress.set_default_style();
+        progress.finish();
+        assert_eq!(progress.plain_line(), "progress: 250/250");
     }
 
     #[test]
