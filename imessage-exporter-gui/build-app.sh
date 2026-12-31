@@ -14,10 +14,11 @@ wait "$cargo_build"
 
 app="output/iMessage Exporter.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp "$(swift build -c release --package-path imessage-exporter-gui --show-bin-path)/ExporterApp" "$app/Contents/MacOS/"
 cp target/release/imessage-exporter "$app/Contents/Helpers/"
 cp imessage-exporter-gui/Info.plist "$app/Contents/"
+cp imessage-exporter-gui/AppIcon.icns "$app/Contents/Resources/"
 
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app/Contents/Helpers/imessage-exporter"
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"

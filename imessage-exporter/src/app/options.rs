@@ -51,6 +51,7 @@ pub const OPTION_USE_MESSAGE_TIMES: &str = "use-message-times";
 pub const OPTION_NO_READ_RECEIPTS: &str = "no-read-receipts";
 pub const OPTION_CONTACT_FILENAMES: &str = "contact-filenames";
 pub const OPTION_PLAIN_PROGRESS: &str = "plain-progress";
+pub const OPTION_LOOKUP_CONTACTS: &str = "lookup-contacts";
 
 // Other CLI Text
 pub const SUPPORTED_FILE_TYPES: &str = "txt, html";
@@ -603,6 +604,13 @@ fn get_command() -> Command {
                 .help(format!("Report progress as `progress: <done>/<total>` lines on stderr\nIntended for programs that run this binary, such as a graphical interface\nHas no effect if --{OPTION_NO_PROGRESS} is set\n"))
                 .action(ArgAction::SetTrue)
                 .display_order(20),
+        )
+        .arg(
+            Arg::new(OPTION_LOOKUP_CONTACTS)
+                .long(OPTION_LOOKUP_CONTACTS)
+                .help(format!("Look up contact names instead of exporting\nReads one phone number or email per line from stdin and prints\n`<address><tab><contact record><tab><name>` for each one found in Contacts\nThe record is the same for every address of one contact\nUses --{OPTION_CUSTOM_CONTACTS_DB_PATH} if set, otherwise the contacts on this Mac\n"))
+                .action(ArgAction::SetTrue)
+                .display_order(21),
         )
 }
 

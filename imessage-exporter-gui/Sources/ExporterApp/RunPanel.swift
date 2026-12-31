@@ -6,13 +6,14 @@ struct RunPanel: View {
     let runner: ExporterRunner
     let settings: ExportSettings
     let password: String
+    let onReview: (String) -> Void
 
     @State private var showsLog = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             status
-            if !runner.isRunning, let problem = settings.problem {
+            if !runner.isRunning, runner.state != .succeeded, let problem = settings.problem {
                 Text(problem).foregroundStyle(.secondary)
             }
             if showsLog && !runner.log.isEmpty { LogView(lines: runner.log) }
@@ -67,6 +68,10 @@ struct RunPanel: View {
                 .foregroundStyle(.green)
                 Spacer()
                 if runner.settings.task == .export {
+                    if runner.settings.format == .html {
+                        Button("Review in Library") { onReview(runner.settings.outputPath) }
+                            .buttonStyle(.borderedProminent)
+                    }
                     Button("Show in Finder") {
                         NSWorkspace.shared.open(URL(filePath: runner.settings.outputPath))
                     }

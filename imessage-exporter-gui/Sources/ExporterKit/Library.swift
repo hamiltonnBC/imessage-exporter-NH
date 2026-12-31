@@ -1,0 +1,563 @@
+import Foundation
+
+// MARK: Models
+
+/// A folder of exported transcripts that the library has indexed.
+public struct ExportFolder: Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let path: String
+
+    public var name: String { URL(filePath: path).lastPathComponent }
+}
+
+/// One transcript file.
+public struct Conversation: Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let exportID: Int64
+    public let filename: String
+    public let title: String
+    public let messageCount: Int
+    public let firstSentAt: String?
+    public let lastSentAt: String?
+}
+
+public struct Tag: Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public var name: String
+    public var color: String
+    /// The number of messages with this tag.
+    public var count: Int
+}
+
+/// A message in a list: a search result or a tagged message.
+public struct MessageHit: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let guid: String
+    /// The transcript that holds the message, or `nil` if the open export doesn't include it.
+    public let conversationID: Int64?
+    public let conversation: String
+    public let sender: String
+    public let isFromMe: Bool
+    public let sentAt: String?
+    public let dateText: String
+    public let body: String
+    /// The matching part of the body. `SearchQuery.highlightStart` and `highlightEnd` surround
+    /// each match.
+    public let snippet: String
+    public let tagIDs: [Int64]
+    public let note: String
+}
+
+/// Everything the app shows about a selected message.
+public struct MessageDetail: Hashable, Sendable {
+    public let guid: String
+    public let sender: String
+    public let dateText: String
+    public let body: String
+    public var tagIDs: Set<Int64>
+    public var note: String
+}
+
+public struct SearchQuery: Hashable, Sendable {
+    public enum Sender: String, CaseIterable, Sendable { case anyone, me, others }
+    public enum Sort: String, CaseIterable, Sendable { case relevance, newest, oldest }
+
+    public static let highlightStart: Character = "\u{2}"
+    public static let highlightEnd: Character = "\u{3}"
+    public static let limit = 500
+
+    public var text: String
+    public var exportID: Int64
+    public var conversationID: Int64?
+    public var sender = Sender.anyone
+    public var sort = Sort.relevance
+
+    public init(text: String, exportID: Int64, conversationID: Int64? = nil) {
+        self.text = text
+        self.exportID = exportID
+        self.conversationID = conversationID
+    }
+
+    /// The full-text query for what the user typed, or `nil` if it contains nothing to search for.
+    ///
+    /// Every word must appear and matches from its start, so `leas` finds "lease". Text in double
+    /// quotes must appear exactly. Quoting each term stops the search engine from reading words
+    /// such as OR, or punctuation, as its own syntax.
+    public var matchExpression: String? {
+        var terms: [String] = []
+        for (index, piece) in text.split(separator: "\"", omittingEmptySubsequences: false).enumerated() {
+            let isQuoted = index % 2 == 1
+            if isQuoted {
+                if piece.contains(where: { $0.isLetter || $0.isNumber }) { terms.append("\"\(piece)\"") }
+            } else {
+                for word in piece.split(whereSeparator: \.isWhitespace)
+                where word.contains(where: { $0.isLetter || $0.isNumber }) {
+                    terms.append("\"\(word)\"*")
+                }
+            }
+        }
+        return terms.isEmpty ? nil : terms.joined(separator: " ")
+    }
+}
+
+public struct SearchResults: Equatable, Sendable {
+    public var hits: [MessageHit] = []
+    /// The number of matches, which can exceed `hits.count`.
+    public var total = 0
+    public init() {}
+}
+
+// MARK: Library
+
+/// The app's database: an index of exported transcripts for searching, and the user's tags and
+/// notes. `README.md` describes the tables for people who query the file themselves.
+public actor Library {
+    private let db: SQLiteConnection
+    public nonisolated let path: URL
+
+    public static var defaultPath: URL {
+        if let custom = ProcessInfo.processInfo.environment["IMESSAGE_EXPORTER_LIBRARY"] {
+            return URL(filePath: custom)
+        }
+        return URL.applicationSupportDirectory.appending(path: "iMessage Exporter/Library.sqlite")
+    }
+
+    public init(path: URL = Library.defaultPath) throws {
+        self.path = path
+        // The index holds message text, so keep it private to this user
+        try FileManager.default.createDirectory(
+            at: path.deletingLastPathComponent(), withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        db = try SQLiteConnection(path: path.path)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+        try Self.createTables(in: db)
+    }
+
+    private static func createTables(in db: SQLiteConnection) throws {
+        let version = try db.rows("PRAGMA user_version") { $0.int(0) }.first ?? 0
+        guard version < 1 else { return }
+        try db.transaction {
+            try db.script("""
+                CREATE TABLE exports (
+                    id INTEGER PRIMARY KEY,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                CREATE TABLE conversations (
+                    id INTEGER PRIMARY KEY,
+                    export_id INTEGER NOT NULL REFERENCES exports(id) ON DELETE CASCADE,
+                    filename TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    message_count INTEGER NOT NULL,
+                    first_sent_at TEXT,
+                    last_sent_at TEXT,
+                    file_size INTEGER NOT NULL,
+                    file_modified REAL NOT NULL,
+                    UNIQUE (export_id, filename)
+                );
+                CREATE TABLE messages (
+                    id INTEGER PRIMARY KEY,
+                    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    guid TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    sender TEXT NOT NULL,
+                    is_from_me INTEGER NOT NULL,
+                    sent_at TEXT,
+                    date_text TEXT NOT NULL,
+                    body TEXT NOT NULL
+                );
+                CREATE INDEX messages_by_conversation ON messages(conversation_id, position);
+                CREATE INDEX messages_by_guid ON messages(guid);
+
+                CREATE VIRTUAL TABLE messages_fts USING fts5(
+                    body, content='messages', content_rowid='id',
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+                CREATE TRIGGER messages_after_insert AFTER INSERT ON messages BEGIN
+                    INSERT INTO messages_fts(rowid, body) VALUES (new.id, new.body);
+                END;
+                CREATE TRIGGER messages_after_delete AFTER DELETE ON messages BEGIN
+                    INSERT INTO messages_fts(messages_fts, rowid, body)
+                    VALUES ('delete', old.id, old.body);
+                END;
+
+                CREATE TABLE tags (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    color TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                -- A copy of every message that has a tag or a note. It keeps them readable
+                -- after their export is deleted or made again.
+                CREATE TABLE saved_messages (
+                    guid TEXT PRIMARY KEY,
+                    conversation TEXT NOT NULL,
+                    sender TEXT NOT NULL,
+                    is_from_me INTEGER NOT NULL,
+                    sent_at TEXT,
+                    date_text TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE message_tags (
+                    message_guid TEXT NOT NULL REFERENCES saved_messages(guid) ON DELETE CASCADE,
+                    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    PRIMARY KEY (message_guid, tag_id)
+                ) WITHOUT ROWID;
+                CREATE INDEX message_tags_by_tag ON message_tags(tag_id);
+
+                CREATE VIEW tagged_messages AS
+                SELECT t.name AS tag, s.conversation, s.sender, s.is_from_me, s.sent_at, s.body,
+                       s.note, s.guid AS message_guid, mt.created_at AS tagged_at
+                FROM message_tags mt
+                JOIN tags t ON t.id = mt.tag_id
+                JOIN saved_messages s ON s.guid = mt.message_guid;
+
+                PRAGMA user_version = 1;
+                """)
+        }
+    }
+
+    // MARK: Export folders
+
+    public func exports() throws -> [ExportFolder] {
+        try db.rows("SELECT id, path FROM exports ORDER BY added_at DESC, id DESC") {
+            ExportFolder(id: $0.int(0), path: $0.text(1))
+        }
+    }
+
+    /// Add a folder, or return the existing entry for it.
+    public func addExport(path: String) throws -> ExportFolder {
+        let path = URL(filePath: path).standardizedFileURL.path
+        try db.run("INSERT OR IGNORE INTO exports (path) VALUES (?)", [path])
+        let id = try db.rows("SELECT id FROM exports WHERE path = ?", [path]) { $0.int(0) }[0]
+        return ExportFolder(id: id, path: path)
+    }
+
+    /// Forget a folder and its index. Tags, notes and the folder's files are kept.
+    public func removeExport(_ id: Int64) throws {
+        try db.transaction {
+            try db.run(
+                "DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE export_id = ?)",
+                [id])
+            try db.run("DELETE FROM exports WHERE id = ?", [id])
+        }
+    }
+
+    // MARK: Indexing
+
+    /// Bring the index up to date with the folder's HTML files, reading only new and changed ones.
+    ///
+    /// Each file is stored in its own short transaction, so the app stays responsive meanwhile.
+    public nonisolated func reindex(
+        _ export: ExportFolder, progress: @escaping @Sendable (_ done: Int, _ total: Int) -> Void
+    ) async throws {
+        let folder = URL(filePath: export.path)
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        let files = try FileManager.default
+            .contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
+            .filter { $0.pathExtension.lowercased() == "html" }
+
+        var indexed = try await fileStates(exportID: export.id)
+        var changed: [(url: URL, size: Int, modified: Double)] = []
+        for file in files {
+            let values = try file.resourceValues(forKeys: keys)
+            let size = values.fileSize ?? 0
+            let modified = values.contentModificationDate?.timeIntervalSince1970 ?? 0
+            if let state = indexed.removeValue(forKey: file.lastPathComponent),
+                state.size == size, state.modified == modified
+            {
+                continue
+            }
+            changed.append((file, size, modified))
+        }
+        // What remains in `indexed` no longer exists in the folder
+        for filename in indexed.keys {
+            try await removeConversation(exportID: export.id, filename: filename)
+        }
+
+        for (index, file) in changed.enumerated() {
+            try Task.checkCancellation()
+            progress(index, changed.count)
+            let data = try Data(contentsOf: file.url, options: .mappedIfSafe)
+            let messages = TranscriptParser.messages(in: data)
+            try await store(
+                messages, exportID: export.id, filename: file.url.lastPathComponent,
+                size: file.size, modified: file.modified)
+        }
+        progress(changed.count, changed.count)
+    }
+
+    private func fileStates(exportID: Int64) throws -> [String: (size: Int, modified: Double)] {
+        let rows = try db.rows(
+            "SELECT filename, file_size, file_modified FROM conversations WHERE export_id = ?",
+            [exportID]
+        ) { ($0.text(0), (size: Int($0.int(1)), modified: $0.double(2))) }
+        return Dictionary(rows) { first, _ in first }
+    }
+
+    private func removeConversation(exportID: Int64, filename: String) throws {
+        try db.transaction {
+            let ids = try db.rows(
+                "SELECT id FROM conversations WHERE export_id = ? AND filename = ?", [exportID, filename]
+            ) { $0.int(0) }
+            for id in ids {
+                try db.run("DELETE FROM messages WHERE conversation_id = ?", [id])
+                try db.run("DELETE FROM conversations WHERE id = ?", [id])
+            }
+        }
+    }
+
+    func store(
+        _ messages: [ParsedMessage], exportID: Int64, filename: String, size: Int, modified: Double
+    ) throws {
+        try removeConversation(exportID: exportID, filename: filename)
+        try db.transaction {
+            let dates = messages.compactMap(\.sentAt)
+            let conversation = try db.run(
+                """
+                INSERT INTO conversations
+                    (export_id, filename, title, message_count, first_sent_at, last_sent_at,
+                     file_size, file_modified)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    exportID, filename, (filename as NSString).deletingPathExtension, messages.count,
+                    dates.min(), dates.max(), size, modified,
+                ])
+            for (position, message) in messages.enumerated() {
+                try db.run(
+                    """
+                    INSERT INTO messages
+                        (conversation_id, guid, position, sender, is_from_me, sent_at, date_text, body)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        conversation, message.guid, position, message.sender, message.isFromMe,
+                        message.sentAt, message.dateText, message.body,
+                    ])
+            }
+        }
+    }
+
+    // MARK: Browsing
+
+    /// The folder's transcripts that contain messages, most recent first.
+    public func conversations(exportID: Int64) throws -> [Conversation] {
+        try db.rows(
+            """
+            SELECT id, export_id, filename, title, message_count, first_sent_at, last_sent_at
+            FROM conversations WHERE export_id = ? AND message_count > 0
+            ORDER BY last_sent_at DESC, title
+            """, [exportID]
+        ) {
+            Conversation(
+                id: $0.int(0), exportID: $0.int(1), filename: $0.text(2), title: $0.text(3),
+                messageCount: Int($0.int(4)), firstSentAt: $0.optionalText(5),
+                lastSentAt: $0.optionalText(6))
+        }
+    }
+
+    public func search(_ query: SearchQuery) throws -> SearchResults {
+        var results = SearchResults()
+        guard let match = query.matchExpression else { return results }
+
+        var filter = "messages_fts MATCH ? AND c.export_id = ?"
+        var parameters: [(any SQLBindable)?] = [match, query.exportID]
+        if let conversation = query.conversationID {
+            filter += " AND m.conversation_id = ?"
+            parameters.append(conversation)
+        }
+        if query.sender != .anyone {
+            filter += " AND m.is_from_me = ?"
+            parameters.append(query.sender == .me)
+        }
+        let from = """
+            FROM messages_fts
+            JOIN messages m ON m.id = messages_fts.rowid
+            JOIN conversations c ON c.id = m.conversation_id
+            WHERE \(filter)
+            """
+        let order = switch query.sort {
+        case .relevance: "rank, m.sent_at DESC"
+        case .newest: "m.sent_at DESC, m.id DESC"
+        case .oldest: "m.sent_at, m.id"
+        }
+
+        results.total = Int(try db.rows("SELECT count(*) \(from)", parameters) { $0.int(0) }[0])
+        results.hits = try db.rows(
+            """
+            SELECT m.id, m.guid, m.conversation_id, c.title, m.sender, m.is_from_me, m.sent_at,
+                   m.date_text, m.body,
+                   snippet(messages_fts, 0, char(2), char(3), '…', 40),
+                   (SELECT group_concat(tag_id) FROM message_tags WHERE message_guid = m.guid),
+                   (SELECT note FROM saved_messages WHERE guid = m.guid)
+            \(from) ORDER BY \(order) LIMIT \(SearchQuery.limit)
+            """, parameters
+        ) {
+            MessageHit(
+                id: "m\($0.int(0))", guid: $0.text(1), conversationID: $0.int(2),
+                conversation: $0.text(3), sender: $0.text(4), isFromMe: $0.bool(5),
+                sentAt: $0.optionalText(6), dateText: $0.text(7), body: $0.text(8),
+                snippet: $0.text(9), tagIDs: Self.ids($0.optionalText(10)), note: $0.text(11))
+        }
+        return results
+    }
+
+    private static func ids(_ list: String?) -> [Int64] {
+        list?.split(separator: ",").compactMap { Int64($0) } ?? []
+    }
+
+    // MARK: Tags
+
+    public func tags() throws -> [Tag] {
+        try db.rows(
+            """
+            SELECT id, name, color, (SELECT count(*) FROM message_tags WHERE tag_id = tags.id)
+            FROM tags ORDER BY name COLLATE NOCASE
+            """
+        ) { Tag(id: $0.int(0), name: $0.text(1), color: $0.text(2), count: Int($0.int(3))) }
+    }
+
+    private func checkName(_ name: String, except id: Int64? = nil) throws -> String {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw DatabaseError(message: "Enter a name for the tag.") }
+        let taken = try db.rows("SELECT id FROM tags WHERE name = ?", [name]) { $0.int(0) }
+        guard taken.allSatisfy({ $0 == id }) else {
+            throw DatabaseError(message: "A tag named “\(name)” already exists.")
+        }
+        return name
+    }
+
+    @discardableResult
+    public func createTag(name: String, color: String) throws -> Int64 {
+        try db.run("INSERT INTO tags (name, color) VALUES (?, ?)", [try checkName(name), color])
+    }
+
+    public func updateTag(_ id: Int64, name: String, color: String) throws {
+        try db.run(
+            "UPDATE tags SET name = ?, color = ? WHERE id = ?",
+            [try checkName(name, except: id), color, id])
+    }
+
+    /// Delete a tag and remove it from every message.
+    public func deleteTag(_ id: Int64) throws {
+        try db.transaction {
+            try db.run("DELETE FROM tags WHERE id = ?", [id])
+            try db.run(
+                """
+                DELETE FROM saved_messages
+                WHERE note = '' AND guid NOT IN (SELECT message_guid FROM message_tags)
+                """)
+        }
+    }
+
+    /// Copy the message into `saved_messages`, if it isn't there yet.
+    private func save(_ guid: String) throws {
+        try db.run(
+            """
+            INSERT OR IGNORE INTO saved_messages
+                (guid, conversation, sender, is_from_me, sent_at, date_text, body)
+            SELECT m.guid, c.title, m.sender, m.is_from_me, m.sent_at, m.date_text, m.body
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.guid = ? ORDER BY m.id DESC LIMIT 1
+            """, [guid])
+    }
+
+    /// Drop the saved copy once the message has neither tags nor a note.
+    private func discardIfUnused(_ guid: String) throws {
+        try db.run(
+            """
+            DELETE FROM saved_messages WHERE guid = ?1 AND note = ''
+            AND NOT EXISTS (SELECT 1 FROM message_tags WHERE message_guid = ?1)
+            """, [guid])
+    }
+
+    public func setTag(_ tagID: Int64, on: Bool, guid: String) throws {
+        try db.transaction {
+            if on {
+                try save(guid)
+                try db.run(
+                    "INSERT OR IGNORE INTO message_tags (message_guid, tag_id) VALUES (?, ?)",
+                    [guid, tagID])
+            } else {
+                try db.run(
+                    "DELETE FROM message_tags WHERE message_guid = ? AND tag_id = ?", [guid, tagID])
+                try discardIfUnused(guid)
+            }
+        }
+    }
+
+    public func setNote(_ note: String, guid: String) throws {
+        try db.transaction {
+            try save(guid)
+            try db.run("UPDATE saved_messages SET note = ? WHERE guid = ?", [note, guid])
+            try discardIfUnused(guid)
+        }
+    }
+
+    /// Messages with the given tag, or every message with a tag or note, most recent first.
+    public func savedMessages(tagID: Int64?, exportID: Int64?) throws -> [MessageHit] {
+        try db.rows(
+            """
+            SELECT s.guid, s.conversation, s.sender, s.is_from_me, s.sent_at, s.date_text, s.body,
+                   s.note,
+                   (SELECT group_concat(tag_id) FROM message_tags WHERE message_guid = s.guid),
+                   (SELECT m.conversation_id FROM messages m
+                    JOIN conversations c ON c.id = m.conversation_id
+                    WHERE m.guid = s.guid AND c.export_id = ?1 LIMIT 1)
+            FROM saved_messages s
+            WHERE ?2 IS NULL
+               OR EXISTS (SELECT 1 FROM message_tags WHERE message_guid = s.guid AND tag_id = ?2)
+            ORDER BY s.sent_at DESC, s.guid
+            """, [exportID, tagID]
+        ) {
+            MessageHit(
+                id: "s\($0.text(0))", guid: $0.text(0), conversationID: $0.optionalInt(9),
+                conversation: $0.text(1), sender: $0.text(2), isFromMe: $0.bool(3),
+                sentAt: $0.optionalText(4), dateText: $0.text(5), body: $0.text(6),
+                snippet: $0.text(6), tagIDs: Self.ids($0.optionalText(8)), note: $0.text(7))
+        }
+    }
+
+    public func savedMessageCount() throws -> Int {
+        Int(try db.rows("SELECT count(*) FROM saved_messages") { $0.int(0) }[0])
+    }
+
+    public func detail(guid: String) throws -> MessageDetail? {
+        let saved = try db.rows(
+            """
+            SELECT sender, date_text, body, note,
+                   (SELECT group_concat(tag_id) FROM message_tags WHERE message_guid = guid)
+            FROM saved_messages WHERE guid = ?
+            """, [guid]
+        ) {
+            MessageDetail(
+                guid: guid, sender: $0.text(0), dateText: $0.text(1), body: $0.text(2),
+                tagIDs: Set(Self.ids($0.optionalText(4))), note: $0.text(3))
+        }
+        if let saved = saved.first { return saved }
+        return try db.rows(
+            "SELECT sender, date_text, body FROM messages WHERE guid = ? ORDER BY id DESC LIMIT 1",
+            [guid]
+        ) {
+            MessageDetail(
+                guid: guid, sender: $0.text(0), dateText: $0.text(1), body: $0.text(2), tagIDs: [],
+                note: "")
+        }.first
+    }
+
+    /// The tags of each tagged message in a transcript, keyed by message ID.
+    public func tagsByMessage(conversationID: Int64) throws -> [String: [Int64]] {
+        let rows = try db.rows(
+            """
+            SELECT mt.message_guid, mt.tag_id
+            FROM message_tags mt JOIN tags t ON t.id = mt.tag_id
+            WHERE mt.message_guid IN (SELECT guid FROM messages WHERE conversation_id = ?)
+            ORDER BY t.name COLLATE NOCASE
+            """, [conversationID]
+        ) { ($0.text(0), $0.int(1)) }
+        return Dictionary(grouping: rows, by: \.0).mapValues { $0.map(\.1) }
+    }
+}

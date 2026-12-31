@@ -153,6 +153,13 @@ The [releases page](https://github.com/ReagentX/imessage-exporter/releases) prov
         Intended for programs that run this binary, such as a graphical interface
         Has no effect if --no-progress is set
 
+--lookup-contacts
+        Look up contact names instead of exporting
+        Reads one phone number or email per line from stdin and prints
+        `<address><tab><contact record><tab><name>` for each one found in Contacts
+        The record is the same for every address of one contact
+        Uses --contacts-path if set, otherwise the contacts on this Mac
+
 -h, --help
         Print help
 -V, --version

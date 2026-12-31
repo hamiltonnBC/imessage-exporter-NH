@@ -1,0 +1,311 @@
+import ExporterKit
+import SwiftUI
+
+/// The state of the library: the open export, search, the transcript on screen, and tags.
+@MainActor @Observable
+final class LibraryModel {
+    enum Section: Hashable {
+        case export, combine, conversations, saved
+        case tag(Int64)
+    }
+
+    var section: Section? = .conversations
+    var searchText = ""
+    var searchOpenConversationOnly = false
+    var sender = SearchQuery.Sender.anyone
+    var sort = SearchQuery.Sort.relevance
+    /// The ID of the selected row in the list: `c` and a conversation ID, or a `MessageHit` ID.
+    var rowSelection: String?
+    var errorMessage: String?
+
+    private(set) var exports: [ExportFolder] = []
+    private(set) var current: ExportFolder?
+    private(set) var conversations: [Conversation] = []
+    private(set) var tags: [Tag] = []
+    private(set) var savedCount = 0
+    /// Messages for the selected sidebar tag, or all tagged messages.
+    private(set) var saved: [MessageHit] = []
+    /// Search results, or `nil` when the search field is empty.
+    private(set) var results: SearchResults?
+    private(set) var indexing: (done: Int, total: Int)?
+    /// The transcript in the viewer.
+    private(set) var opened: Conversation?
+    private(set) var selected: MessageDetail?
+    private(set) var hasLoaded = false
+
+    let viewer = TranscriptController()
+    private var library: Library?
+    private var indexTask: Task<Void, Never>?
+
+    // MARK: Loading
+
+    func load() async {
+        guard library == nil else { return }
+        viewer.onSelect = { [weak self] guid in
+            Task { await self?.select(guid) }
+        }
+        await attempt {
+            let library = try Library()
+            self.library = library
+            exports = try await library.exports()
+            let remembered = Int64(UserDefaults.standard.integer(forKey: "currentExport"))
+            if let export = exports.first(where: { $0.id == remembered }) ?? exports.first {
+                await show(export)
+            }
+            try await refreshTags()
+        }
+        hasLoaded = true
+    }
+
+    /// Run a library operation and show its error, if any.
+    private func attempt(_ work: () async throws -> Void) async {
+        do {
+            try await work()
+        } catch is CancellationError {
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: Export folders
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.message = "Choose a folder of HTML transcripts made by iMessage Exporter"
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await addExport(path: url.path) }
+        }
+    }
+
+    func addExport(path: String) async {
+        await attempt {
+            guard let library else { return }
+            let export = try await library.addExport(path: path)
+            exports = try await library.exports()
+            section = .conversations
+            await show(export)
+        }
+    }
+
+    func show(_ export: ExportFolder) async {
+        current = export
+        UserDefaults.standard.set(Int(export.id), forKey: "currentExport")
+        closeTranscript()
+        searchText = ""
+        results = nil
+        await attempt {
+            conversations = try await library?.conversations(exportID: export.id) ?? []
+            try await refreshSaved()
+        }
+        reindex()
+    }
+
+    func removeCurrentExport() async {
+        guard let current, let library else { return }
+        indexTask?.cancel()
+        await attempt {
+            try await library.removeExport(current.id)
+            exports = try await library.exports()
+            self.current = nil
+            conversations = []
+            closeTranscript()
+            if let next = exports.first { await show(next) }
+        }
+    }
+
+    /// Read new and changed transcripts in the open export.
+    func reindex() {
+        guard let current, let library else { return }
+        indexTask?.cancel()
+        indexTask = Task {
+            await attempt {
+                try await library.reindex(current) { done, total in
+                    Task { @MainActor in
+                        guard self.current == current, total > 0 else { return }
+                        self.indexing = (done, total)
+                        // Let conversations appear while a large export is still being read
+                        if done % 20 == 0 {
+                            self.conversations =
+                                (try? await library.conversations(exportID: current.id)) ?? self.conversations
+                        }
+                    }
+                }
+                guard self.current == current else { return }
+                conversations = try await library.conversations(exportID: current.id)
+                try await refreshSaved()
+                await runSearch()
+            }
+            if self.current == current { indexing = nil }
+        }
+    }
+
+    // MARK: Search
+
+    /// Everything the search depends on. The view searches again when it changes.
+    var searchKey: [AnyHashable] {
+        [
+            searchText, current?.id, sender, sort, section,
+            searchOpenConversationOnly ? opened?.id : nil,
+        ]
+    }
+
+    var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    func runSearch() async {
+        guard let current, let library, isSearching, section == .conversations else {
+            results = nil
+            return
+        }
+        var query = SearchQuery(text: searchText, exportID: current.id)
+        query.conversationID = searchOpenConversationOnly ? opened?.id : nil
+        query.sender = sender
+        query.sort = sort
+        await attempt { results = try await library.search(query) }
+    }
+
+    // MARK: Viewer
+
+    func activate(row id: String) async {
+        if id.hasPrefix("c"), let conversation = conversations.first(where: { "c\($0.id)" == id }) {
+            await open(conversation, focus: nil)
+        } else if let hit = (results?.hits ?? []).first(where: { $0.id == id })
+            ?? saved.first(where: { $0.id == id })
+        {
+            if let conversation = conversations.first(where: { $0.id == hit.conversationID }) {
+                await open(conversation, focus: hit.guid)
+            } else {
+                // The open export doesn't include this message, so show the saved copy
+                closeTranscript()
+                await select(hit.guid)
+            }
+        }
+    }
+
+    func open(_ conversation: Conversation, focus guid: String?) async {
+        guard let current else { return }
+        opened = conversation
+        let file = URL(filePath: current.path).appending(path: conversation.filename)
+        viewer.show(file, focus: guid, tags: await pills(for: conversation))
+        await select(guid)
+    }
+
+    private func closeTranscript() {
+        opened = nil
+        selected = nil
+        viewer.clear()
+    }
+
+    func select(_ guid: String?) async {
+        guard let guid else {
+            selected = nil
+            return
+        }
+        await attempt { selected = try await library?.detail(guid: guid) }
+    }
+
+    func deselect() {
+        selected = nil
+        viewer.select(nil)
+    }
+
+    private func pills(for conversation: Conversation) async -> [String: [TranscriptController.Pill]] {
+        let byMessage = (try? await library?.tagsByMessage(conversationID: conversation.id)) ?? [:]
+        let tags = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0) })
+        return byMessage.mapValues { ids in
+            ids.compactMap { tags[$0] }.map {
+                TranscriptController.Pill(n: $0.name, c: TagColor(stored: $0.color).hex)
+            }
+        }
+    }
+
+    // MARK: Tags
+
+    private func refreshTags() async throws {
+        tags = try await library?.tags() ?? []
+        savedCount = try await library?.savedMessageCount() ?? 0
+    }
+
+    func refreshSaved() async throws {
+        switch section {
+        case .saved: saved = try await library?.savedMessages(tagID: nil, exportID: current?.id) ?? []
+        case .tag(let id): saved = try await library?.savedMessages(tagID: id, exportID: current?.id) ?? []
+        default: saved = []
+        }
+    }
+
+    /// Update everything that shows tags.
+    private func tagsChanged() async throws {
+        try await refreshTags()
+        try await refreshSaved()
+        if let guid = selected?.guid { selected = try await library?.detail(guid: guid) }
+        if let opened { viewer.setTags(await pills(for: opened)) }
+        if results != nil { await runSearch() }
+    }
+
+    func toggle(_ tag: Tag) async {
+        guard let selected else { return }
+        await attempt {
+            try await library?.setTag(tag.id, on: !selected.tagIDs.contains(tag.id), guid: selected.guid)
+            try await tagsChanged()
+        }
+    }
+
+    func setNote(_ note: String, guid: String) async {
+        await attempt {
+            try await library?.setNote(note, guid: guid)
+            if selected?.guid == guid { selected?.note = note }
+            try await refreshTags()
+            try await refreshSaved()
+        }
+    }
+
+    /// Create or update a tag. Returns a message if the name can't be used.
+    func save(_ draft: TagDraft) async -> String? {
+        do {
+            if let id = draft.id {
+                try await library?.updateTag(id, name: draft.name, color: draft.color.rawValue)
+            } else if let id = try await library?.createTag(name: draft.name, color: draft.color.rawValue),
+                let selected, draft.applyToSelection
+            {
+                try await library?.setTag(id, on: true, guid: selected.guid)
+            }
+            try await tagsChanged()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func delete(_ tag: Tag) async {
+        await attempt {
+            try await library?.deleteTag(tag.id)
+            if section == .tag(tag.id) { section = .saved }
+            try await tagsChanged()
+        }
+    }
+}
+
+/// Formats the sortable dates stored in the library.
+@MainActor
+enum DisplayDate {
+    private static let parser: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return formatter
+    }()
+
+    static func day(_ stored: String?) -> String {
+        stored.flatMap(parser.date)?.formatted(date: .abbreviated, time: .omitted) ?? ""
+    }
+
+    static func dayAndTime(_ stored: String?, fallback: String) -> String {
+        guard let date = stored.flatMap(parser.date) else { return fallback }
+        return date.formatted(date: .abbreviated, time: .omitted) + ", "
+            + date.formatted(date: .omitted, time: .shortened)
+    }
+}

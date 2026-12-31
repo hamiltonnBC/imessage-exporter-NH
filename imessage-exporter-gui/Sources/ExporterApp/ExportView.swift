@@ -1,8 +1,11 @@
 import ExporterKit
 import SwiftUI
 
-struct ContentView: View {
+/// The form that sets up and runs an export.
+struct ExportView: View {
     let runner: ExporterRunner
+    /// Called with the export folder when the user asks to review a finished export.
+    let onReview: (String) -> Void
 
     @AppStorage("settings") private var savedSettings = Data()
     @State private var settings = ExportSettings()
@@ -37,9 +40,12 @@ struct ContentView: View {
             .disabled(runner.isRunning)
 
             Divider()
-            RunPanel(runner: runner, settings: settings, password: password)
+            RunPanel(runner: runner, settings: settings, password: password, onReview: onReview)
         }
-        .frame(minWidth: 560, minHeight: 560)
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
+        .navigationTitle("New Export")
+        .navigationSubtitle("")
         .onAppear {
             if let saved = try? JSONDecoder().decode(ExportSettings.self, from: savedSettings) {
                 settings = saved
