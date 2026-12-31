@@ -3,6 +3,7 @@ use std::{
     env::home_dir,
     fs,
     hash::Hash,
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
 };
 
@@ -444,6 +445,32 @@ impl ContactsIndex {
     /// resolves to a card from another through shared trailing digits.
     pub fn identity(&self, id: &str) -> Option<RecordId> {
         self.resolve(id, |_| true).and_then(|e| e.identity)
+    }
+
+    /// Answer `--lookup-contacts`: read one address per line and write
+    /// `<address>\t<record>\t<name>` for each address that belongs to a named contact.
+    ///
+    /// The record is the same for every address of one contact, and empty when several
+    /// contacts claim the address.
+    pub fn write_lookup(&self, input: impl BufRead, mut out: impl Write) -> io::Result<()> {
+        for line in input.lines() {
+            let line = line?;
+            let address = line.trim();
+            let Some(name) = self.lookup(address) else {
+                continue;
+            };
+            // Keep the name on one line and free of tabs
+            let full = name.full.split_whitespace().collect::<Vec<_>>().join(" ");
+            if address.is_empty() || full.is_empty() {
+                continue;
+            }
+            let record = self
+                .identity(address)
+                .map(|record| record.0.to_string())
+                .unwrap_or_default();
+            writeln!(out, "{address}\t{record}\t{full}")?;
+        }
+        Ok(())
     }
 
     /// Join handles that belong to one contact record.
@@ -1191,6 +1218,18 @@ mod tests {
         let by_phone = index.identity("+15551234567");
         assert!(by_phone.is_some());
         assert_eq!(by_phone, index.identity("ada@example.com"));
+
+        let mut found = Vec::new();
+        index
+            .write_lookup(
+                "+15551234567\n\n+15550000000\nada@example.com\n".as_bytes(),
+                &mut found,
+            )
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(found).unwrap(),
+            "+15551234567\t0\tAda Lovelace\nada@example.com\t0\tAda Lovelace\n"
+        );
         assert_eq!(
             full(&index, "+15551234567").as_deref(),
             Some("Ada Lovelace")

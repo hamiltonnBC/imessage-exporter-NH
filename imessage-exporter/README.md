@@ -142,6 +142,24 @@ The [releases page](https://github.com/ReagentX/imessage-exporter/releases) prov
         For received messages: time from receipt to reading on this device
         For sent messages: time from sending to delivery
 
+--contact-filenames
+        Name conversation files after contacts instead of phone numbers and emails
+        One person: `Jane Doe (+15558675309)`; groups: `Jane Doe, Sam Lee - 12`
+        People who are not in Contacts keep their number or email
+        Named group chats keep their group name
+
+--plain-progress
+        Report progress as `progress: <done>/<total>` lines on stderr
+        Intended for programs that run this binary, such as a graphical interface
+        Has no effect if --no-progress is set
+
+--lookup-contacts
+        Look up contact names instead of exporting
+        Reads one phone number or email per line from stdin and prints
+        `<address><tab><contact record><tab><name>` for each one found in Contacts
+        The record is the same for every address of one contact
+        Uses --contacts-path if set, otherwise the contacts on this Mac
+
 -h, --help
         Print help
 -V, --version
