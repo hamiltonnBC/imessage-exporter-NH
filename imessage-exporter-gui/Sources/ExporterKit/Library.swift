@@ -21,6 +21,42 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public let lastSentAt: String?
 }
 
+/// What the library knows about one transcript, for comparing conversations.
+public struct ConversationStats: Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let title: String
+    public let messages: Int
+    /// How many of the messages are the user's own.
+    public let sent: Int
+    /// Photos, videos and other files in the conversation.
+    public let attachments: Int
+    public let attachmentBytes: Int
+    /// The size of the transcript file itself.
+    public let fileBytes: Int
+    /// The characters of text in all messages.
+    public let characters: Int
+    public let longestMessage: Int
+    /// How often the conversation passed from one person to another.
+    public let turns: Int
+    /// The number of different days with a message.
+    public let activeDays: Int
+    public let firstSentAt: String?
+    public let lastSentAt: String?
+
+    public var received: Int { messages - sent }
+    public var bytes: Int { attachmentBytes + fileBytes }
+    public var averageLength: Double { messages == 0 ? 0 : Double(characters) / Double(messages) }
+}
+
+/// The messages of one month.
+public struct MonthCount: Identifiable, Hashable, Sendable {
+    /// The month as `2023-03`.
+    public let month: String
+    public let sent: Int
+    public let received: Int
+    public var id: String { month }
+}
+
 public struct Tag: Identifiable, Hashable, Sendable {
     public let id: Int64
     public var name: String
@@ -135,7 +171,22 @@ public actor Library {
 
     private static func createTables(in db: SQLiteConnection) throws {
         let version = try db.rows("PRAGMA user_version") { $0.int(0) }.first ?? 0
-        guard version < 1 else { return }
+        if version < 1 { try createFirstTables(in: db) }
+        if version < 2 {
+            // Count each message's attachments. Setting the files' dates back makes the next
+            // check read every transcript again; tags and notes are kept apart by message ID.
+            try db.transaction {
+                try db.script("""
+                    ALTER TABLE messages ADD COLUMN attachments INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE messages ADD COLUMN attachment_bytes INTEGER NOT NULL DEFAULT 0;
+                    UPDATE conversations SET file_modified = 0;
+                    PRAGMA user_version = 2;
+                    """)
+            }
+        }
+    }
+
+    private static func createFirstTables(in db: SQLiteConnection) throws {
         try db.transaction {
             try db.script("""
                 CREATE TABLE exports (
@@ -285,7 +336,13 @@ public actor Library {
             try Task.checkCancellation()
             progress(index, changed.count)
             let data = try Data(contentsOf: file.url, options: .mappedIfSafe)
-            let messages = TranscriptParser.messages(in: data)
+            var messages = TranscriptParser.messages(in: data)
+            for index in messages.indices where !messages[index].attachments.isEmpty {
+                messages[index].attachmentBytes = messages[index].attachments.reduce(0) { total, link in
+                    let url = TranscriptParser.file(for: link, in: folder)
+                    return total + ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                }
+            }
             try await store(
                 messages, exportID: export.id, filename: file.url.lastPathComponent,
                 size: file.size, modified: file.modified)
@@ -334,12 +391,14 @@ public actor Library {
                 try db.run(
                     """
                     INSERT INTO messages
-                        (conversation_id, guid, position, sender, is_from_me, sent_at, date_text, body)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (conversation_id, guid, position, sender, is_from_me, sent_at, date_text, body,
+                         attachments, attachment_bytes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         conversation, message.guid, position, message.sender, message.isFromMe,
                         message.sentAt, message.dateText, message.body,
+                        message.attachments.count, message.attachmentBytes,
                     ])
             }
         }
@@ -360,6 +419,50 @@ public actor Library {
                 id: $0.int(0), exportID: $0.int(1), filename: $0.text(2), title: $0.text(3),
                 messageCount: Int($0.int(4)), firstSentAt: $0.optionalText(5),
                 lastSentAt: $0.optionalText(6))
+        }
+    }
+
+    // MARK: Insights
+
+    /// Totals for every transcript in the folder that contains messages.
+    public func stats(exportID: Int64) throws -> [ConversationStats] {
+        try db.rows(
+            """
+            SELECT c.id, c.title, count(*), sum(m.is_from_me), sum(m.attachments),
+                   sum(m.attachment_bytes), c.file_size, sum(length(m.body)), max(length(m.body)),
+                   sum(m.turn), count(DISTINCT substr(m.sent_at, 1, 10)), c.first_sent_at, c.last_sent_at
+            FROM conversations c
+            JOIN (
+                SELECT conversation_id, is_from_me, attachments, attachment_bytes, body, sent_at,
+                       sender <> lag(sender, 1, sender) OVER (PARTITION BY conversation_id ORDER BY position) AS turn
+                FROM messages
+                WHERE conversation_id IN (SELECT id FROM conversations WHERE export_id = ?)
+            ) m ON m.conversation_id = c.id
+            GROUP BY c.id ORDER BY c.title COLLATE NOCASE
+            """, [exportID]
+        ) {
+            ConversationStats(
+                id: $0.int(0), title: $0.text(1), messages: Int($0.int(2)), sent: Int($0.int(3)),
+                attachments: Int($0.int(4)), attachmentBytes: Int($0.int(5)), fileBytes: Int($0.int(6)),
+                characters: Int($0.int(7)), longestMessage: Int($0.int(8)), turns: Int($0.int(9)),
+                activeDays: Int($0.int(10)), firstSentAt: $0.optionalText(11), lastSentAt: $0.optionalText(12))
+        }
+    }
+
+    /// Messages per month in the folder, oldest first, or in some of its conversations.
+    public func timeline(exportID: Int64, conversationIDs: Set<Int64>? = nil) throws -> [MonthCount] {
+        var filter = "c.export_id = ? AND m.sent_at IS NOT NULL"
+        if let conversationIDs {
+            filter += " AND c.id IN (\(conversationIDs.map(String.init).joined(separator: ",")))"
+        }
+        return try db.rows(
+            """
+            SELECT substr(m.sent_at, 1, 7), sum(m.is_from_me), count(*)
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE \(filter) GROUP BY 1 ORDER BY 1
+            """, [exportID]
+        ) {
+            MonthCount(month: $0.text(0), sent: Int($0.int(1)), received: Int($0.int(2) - $0.int(1)))
         }
     }
 

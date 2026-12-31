@@ -11,8 +11,12 @@ struct LibraryView: View {
                 if model.hasLoaded { EmptyLibrary(model: model) }
             } else {
                 HSplitView {
-                    ListPane(model: model)
-                        .frame(minWidth: 320, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                    Group {
+                        if model.section == .insights { InsightsPane(model: model) } else { ListPane(model: model) }
+                    }
+                        .frame(
+                            minWidth: model.section == .insights ? 500 : 320, idealWidth: 480,
+                            maxWidth: .infinity, maxHeight: .infinity)
                     ViewerPane(model: model)
                         .frame(minWidth: 400, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -32,11 +36,13 @@ struct LibraryView: View {
             model.rowSelection = nil
             model.searchText = ""
             try? await model.refreshSaved()
+            try? await model.refreshInsights()
         }
     }
 
     private var title: String {
         switch model.section {
+        case .insights: "Insights"
         case .saved: "Tagged & Notes"
         case .tag(let id): model.tags.first { $0.id == id }?.name ?? "Tag"
         default: "Conversations"
@@ -44,7 +50,11 @@ struct LibraryView: View {
     }
 
     private var searchPrompt: String {
-        model.section == .conversations ? "Search all messages" : "Filter these messages"
+        switch model.section {
+        case .conversations: "Search all messages"
+        case .insights: "Filter conversations"
+        default: "Filter these messages"
+        }
     }
 }
 
@@ -237,7 +247,7 @@ private struct ConversationRow: View {
 }
 
 /// A colored circle with the conversation's initials, or a group symbol.
-private struct Avatar: View {
+struct Avatar: View {
     let title: String
 
     private static let colors: [Color] = [.blue, .green, .orange, .purple, .pink, .teal, .indigo, .red]

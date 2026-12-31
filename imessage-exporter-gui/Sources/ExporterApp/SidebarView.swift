@@ -19,6 +19,8 @@ struct SidebarView: View {
                 Label("Conversations", systemImage: "bubble.left.and.bubble.right")
                     .badge(model.conversations.count)
                     .tag(LibraryModel.Section.conversations)
+                Label("Insights", systemImage: "chart.bar.xaxis")
+                    .tag(LibraryModel.Section.insights)
                 Label("Tagged & Notes", systemImage: "bookmark")
                     .badge(model.savedCount)
                     .tag(LibraryModel.Section.saved)

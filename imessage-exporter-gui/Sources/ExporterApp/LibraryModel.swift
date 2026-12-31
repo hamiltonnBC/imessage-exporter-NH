@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor @Observable
 final class LibraryModel {
     enum Section: Hashable {
-        case export, combine, conversations, saved
+        case export, combine, conversations, insights, saved
         case tag(Int64)
     }
 
@@ -28,6 +28,13 @@ final class LibraryModel {
     private(set) var saved: [MessageHit] = []
     /// Search results, or `nil` when the search field is empty.
     private(set) var results: SearchResults?
+    /// Totals for each conversation of the open export, for the Insights screen.
+    private(set) var stats: [ConversationStats] = []
+    private(set) var timeline: [MonthCount] = []
+    /// How the Insights screen orders conversations. The choice is remembered.
+    var ranking = Ranking(rawValue: UserDefaults.standard.string(forKey: "ranking") ?? "") ?? .messages {
+        didSet { UserDefaults.standard.set(ranking.rawValue, forKey: "ranking") }
+    }
     private(set) var indexing: (done: Int, total: Int)?
     /// The transcript in the viewer.
     private(set) var opened: Conversation?
@@ -104,9 +111,12 @@ final class LibraryModel {
         closeTranscript()
         searchText = ""
         results = nil
+        stats = []
+        timeline = []
         await attempt {
             conversations = try await library?.conversations(exportID: export.id) ?? []
             try await refreshSaved()
+            try await refreshInsights()
         }
         reindex()
     }
@@ -144,10 +154,20 @@ final class LibraryModel {
                 guard self.current == current else { return }
                 conversations = try await library.conversations(exportID: current.id)
                 try await refreshSaved()
+                try await refreshInsights()
                 await runSearch()
             }
             if self.current == current { indexing = nil }
         }
+    }
+
+    // MARK: Insights
+
+    /// Load the totals, if the Insights screen is showing.
+    func refreshInsights() async throws {
+        guard section == .insights, let current, let library else { return }
+        stats = try await library.stats(exportID: current.id)
+        timeline = try await library.timeline(exportID: current.id)
     }
 
     // MARK: Search

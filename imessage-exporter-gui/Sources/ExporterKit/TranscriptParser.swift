@@ -12,6 +12,10 @@ public struct ParsedMessage: Equatable, Sendable {
     public var sentAt: String?
     /// The message's text without markup.
     public var body: String
+    /// The photos, videos and other files in the message, as the transcript links to them.
+    public var attachments: [String] = []
+    /// The size of those files on disk, where they could be found.
+    public var attachmentBytes = 0
 }
 
 /// Reads messages from the HTML that `imessage-exporter` writes.
@@ -71,7 +75,34 @@ public enum TranscriptParser {
             isFromMe: block.prefix(120).contains("<div class=\"sent"),
             dateText: date.split(separator: " ").joined(separator: " "),
             sentAt: sortableDate(date),
-            body: body)
+            body: body,
+            attachments: attachments(in: content))
+    }
+
+    /// The files a message's content shows or links to, leaving out web links.
+    static func attachments(in content: Substring) -> [String] {
+        var found: [String] = []
+        var rest = content
+        while let quote = rest.range(of: "=\"") {
+            let name = rest[..<quote.lowerBound].suffix(4)
+            rest = rest[quote.upperBound...]
+            guard name.hasSuffix("src") || name.hasSuffix("href"), let end = rest.firstIndex(of: "\"") else { continue }
+            let link = decodingEntities(rest[..<end])
+            rest = rest[end...]
+            let isFile = link.hasPrefix("attachments/") || link.hasPrefix("/") || link.hasPrefix("~")
+                || link.hasPrefix("file:")
+            if isFile, !found.contains(link) { found.append(link) }
+        }
+        return found
+    }
+
+    /// Where a transcript's link to a file leads, for a transcript in `folder`.
+    static func file(for link: String, in folder: URL) -> URL {
+        let path = link.removingPercentEncoding ?? link
+        if path.hasPrefix("file:") { return URL(string: link) ?? URL(filePath: path) }
+        if path.hasPrefix("/") { return URL(filePath: path) }
+        if path.hasPrefix("~") { return URL(filePath: (path as NSString).expandingTildeInPath) }
+        return folder.appending(path: path)
     }
 
     static func text(in text: Substring, after start: String, before end: String) -> Substring? {

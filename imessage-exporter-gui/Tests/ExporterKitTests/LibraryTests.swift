@@ -118,6 +118,38 @@ private func page(_ messages: String...) -> Data {
         #expect(try await library.search(query).total == 1)
     }
 
+    @Test func totalsForEachConversation() async throws {
+        let (library, folder) = try makeLibrary()
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: folder.appending(path: "attachments/1"), withIntermediateDirectories: true)
+        try Data(count: 2_000).write(to: folder.appending(path: "attachments/1/a b.jpg"))
+        let photo = "<img src=\"attachments/1/a%20b.jpg\" loading=\"lazy\"> <a href=\"https://example.com\">link</a>"
+        try page(
+            messageHTML(guid: "P-1", body: "one"),
+            messageHTML(guid: "P-2", body: photo),
+            messageHTML(guid: "P-3", sender: "Me", sent: true, date: "Apr 02, 2023  9:00:00 AM", body: "three!"),
+            messageHTML(guid: "P-4", date: "Apr 02, 2023  9:05:00 AM", body: "<a href=\"attachments/1/missing.pdf\">file</a>")
+        ).write(to: folder.appending(path: "Photos.html"))
+        let export = try await library.addExport(path: folder.path)
+        try await library.reindex(export) { _, _ in }
+
+        let stats = try await library.stats(exportID: export.id)
+        #expect(stats.map(\.title) == ["Jane Doe (+15551111111)", "Photos", "Sam Lee"])
+        let photos = stats[1]
+        #expect(photos.messages == 4 && photos.sent == 1 && photos.received == 3)
+        #expect(photos.attachments == 2 && photos.attachmentBytes == 2_000)
+        #expect(photos.bytes == 2_000 + photos.fileBytes && photos.fileBytes > 0)
+        // "one", "link", "three!" and "file"
+        #expect(photos.characters == 17 && photos.longestMessage == 6)
+        #expect(photos.turns == 2 && photos.activeDays == 2)
+        #expect(stats[0].turns == 1)
+
+        let months = try await library.timeline(exportID: export.id)
+        #expect(months.map(\.month) == ["2023-03", "2023-04"])
+        #expect(months[0].sent == 1 && months[0].received == 4)
+        #expect(try await library.timeline(exportID: export.id, conversationIDs: [photos.id]).map(\.received) == [2, 1])
+    }
+
     @Test func reindexReadsOnlyChangedFilesAndForgetsDeletedOnes() async throws {
         let (library, folder) = try makeLibrary()
         defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
