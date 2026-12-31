@@ -12,8 +12,10 @@ final class LibraryModel {
 
     var section: Section? = .conversations
     var searchText = ""
-    var searchOpenConversationOnly = false
-    var sender = SearchQuery.Sender.anyone
+    /// What narrows a search besides its words.
+    var filters = MessageFilters()
+    /// Whether the filter controls are showing above the list.
+    var showsFilters = false
     var sort = SearchQuery.Sort.relevance
     /// The ID of the selected row in the list: `c` and a conversation ID, or a `MessageHit` ID.
     var rowSelection: String?
@@ -111,6 +113,7 @@ final class LibraryModel {
         closeTranscript()
         searchText = ""
         results = nil
+        filters.conversationIDs = []
         stats = []
         timeline = []
         await attempt {
@@ -175,8 +178,7 @@ final class LibraryModel {
     /// Everything the search depends on. The view searches again when it changes.
     var searchKey: [AnyHashable] {
         [
-            searchText, current?.id, sender, sort, section,
-            searchOpenConversationOnly ? opened?.id : nil,
+            searchText, current?.id, filters, sort, section,
         ]
     }
 
@@ -184,14 +186,18 @@ final class LibraryModel {
         !searchText.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
+    /// Whether the list shows messages that match, in place of every conversation.
+    var showsResults: Bool {
+        section == .conversations && (isSearching || filters.isActive)
+    }
+
     func runSearch() async {
-        guard let current, let library, isSearching, section == .conversations else {
+        guard let current, let library, showsResults else {
             results = nil
             return
         }
         var query = SearchQuery(text: searchText, exportID: current.id)
-        query.conversationID = searchOpenConversationOnly ? opened?.id : nil
-        query.sender = sender
+        filters.apply(to: &query, conversations: conversations)
         query.sort = sort
         await attempt { results = try await library.search(query) }
     }
@@ -382,6 +388,52 @@ final class LibraryModel {
             if section == .tag(tag.id) { section = .saved }
             try await tagsChanged()
         }
+    }
+}
+
+/// The search filters as the user sets them.
+struct MessageFilters: Hashable {
+    /// The conversations to look in. Empty means all of them.
+    var conversationIDs: Set<Int64> = []
+    var sender = SearchQuery.Sender.anyone
+    var minLength: Int?
+    var hasFirstDay = false
+    var firstDay = Calendar.current.date(byAdding: .year, value: -1, to: .now) ?? .now
+    var hasLastDay = false
+    var lastDay = Date.now
+    var timeOfDay = SearchQuery.TimeOfDay.any
+    var hasAttachment = false
+    var hasLink = false
+    var isSaved = false
+
+    /// How many filters are set.
+    var count: Int {
+        [
+            !conversationIDs.isEmpty, sender != .anyone, (minLength ?? 0) > 0, hasFirstDay, hasLastDay,
+            timeOfDay != .any, hasAttachment, hasLink, isSaved,
+        ].count { $0 }
+    }
+
+    var isActive: Bool { count > 0 }
+
+    private static let day: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    func apply(to query: inout SearchQuery, conversations: [Conversation]) {
+        // Leave out conversations that are no longer in the open export
+        query.conversationIDs = conversationIDs.intersection(conversations.map(\.id))
+        query.sender = sender
+        query.minLength = minLength
+        query.firstDay = hasFirstDay ? Self.day.string(from: firstDay) : nil
+        query.lastDay = hasLastDay ? Self.day.string(from: lastDay) : nil
+        query.timeOfDay = timeOfDay
+        query.hasAttachment = hasAttachment
+        query.hasLink = hasLink
+        query.isSaved = isSaved
     }
 }
 

@@ -96,7 +96,22 @@ public struct MessageDetail: Hashable, Sendable {
 
 public struct SearchQuery: Hashable, Sendable {
     public enum Sender: String, CaseIterable, Sendable { case anyone, me, others }
-    public enum Sort: String, CaseIterable, Sendable { case relevance, newest, oldest }
+    public enum Sort: String, CaseIterable, Sendable { case relevance, newest, oldest, longest }
+    /// A part of the day, by the hour a message was sent.
+    public enum TimeOfDay: String, CaseIterable, Sendable {
+        case any, morning, afternoon, evening, night
+
+        /// The first hour of the part, and the hour it ends before. Night runs past midnight.
+        var hours: (from: Int, to: Int)? {
+            switch self {
+            case .any: nil
+            case .morning: (5, 12)
+            case .afternoon: (12, 17)
+            case .evening: (17, 22)
+            case .night: (22, 5)
+            }
+        }
+    }
 
     public static let highlightStart: Character = "\u{2}"
     public static let highlightEnd: Character = "\u{3}"
@@ -104,14 +119,37 @@ public struct SearchQuery: Hashable, Sendable {
 
     public var text: String
     public var exportID: Int64
-    public var conversationID: Int64?
+    /// The conversations to look in. Empty means all of them.
+    public var conversationIDs: Set<Int64> = []
     public var sender = Sender.anyone
     public var sort = Sort.relevance
+    /// The fewest characters a message may have.
+    public var minLength: Int?
+    /// The first and last day to include, as `2023-03-08`.
+    public var firstDay: String?
+    public var lastDay: String?
+    public var timeOfDay = TimeOfDay.any
+    public var hasAttachment = false
+    public var hasLink = false
+    /// Only messages with a tag or a note.
+    public var isSaved = false
 
     public init(text: String, exportID: Int64, conversationID: Int64? = nil) {
         self.text = text
         self.exportID = exportID
         self.conversationID = conversationID
+    }
+
+    /// The only conversation to look in, if there is exactly one.
+    public var conversationID: Int64? {
+        get { conversationIDs.count == 1 ? conversationIDs.first : nil }
+        set { conversationIDs = newValue.map { [$0] } ?? [] }
+    }
+
+    /// Whether anything but the text narrows the search. A search needs text or one of these.
+    public var hasFilters: Bool {
+        !conversationIDs.isEmpty || sender != .anyone || (minLength ?? 0) > 0 || firstDay != nil
+            || lastDay != nil || timeOfDay != .any || hasAttachment || hasLink || isSaved
     }
 
     /// The full-text query for what the user typed, or `nil` if it contains nothing to search for.
@@ -468,36 +506,71 @@ public actor Library {
 
     public func search(_ query: SearchQuery) throws -> SearchResults {
         var results = SearchResults()
-        guard let match = query.matchExpression else { return results }
+        let match = query.matchExpression
+        guard match != nil || query.hasFilters else { return results }
 
-        var filter = "messages_fts MATCH ? AND c.export_id = ?"
-        var parameters: [(any SQLBindable)?] = [match, query.exportID]
-        if let conversation = query.conversationID {
-            filter += " AND m.conversation_id = ?"
-            parameters.append(conversation)
+        var filters = ["c.export_id = ?"]
+        var parameters: [(any SQLBindable)?] = [query.exportID]
+        if let match {
+            filters.insert("messages_fts MATCH ?", at: 0)
+            parameters.insert(match, at: 0)
+        }
+        if !query.conversationIDs.isEmpty {
+            filters.append("m.conversation_id IN (\(query.conversationIDs.map(String.init).joined(separator: ",")))")
         }
         if query.sender != .anyone {
-            filter += " AND m.is_from_me = ?"
+            filters.append("m.is_from_me = ?")
             parameters.append(query.sender == .me)
         }
+        if let length = query.minLength, length > 0 {
+            filters.append("length(m.body) >= ?")
+            parameters.append(length)
+        }
+        if let day = query.firstDay {
+            filters.append("m.sent_at >= ?")
+            parameters.append(day + "T00:00:00")
+        }
+        if let day = query.lastDay {
+            filters.append("m.sent_at <= ?")
+            parameters.append(day + "T23:59:59")
+        }
+        if let hours = query.timeOfDay.hours {
+            let hour = "CAST(substr(m.sent_at, 12, 2) AS INTEGER)"
+            filters.append(
+                hours.from < hours.to
+                    ? "(\(hour) >= \(hours.from) AND \(hour) < \(hours.to))"
+                    : "(\(hour) >= \(hours.from) OR \(hour) < \(hours.to))")
+            filters.append("m.sent_at IS NOT NULL")
+        }
+        if query.hasAttachment { filters.append("m.attachments > 0") }
+        if query.hasLink {
+            filters.append("(m.body LIKE '%http://%' OR m.body LIKE '%https://%' OR m.body LIKE '%www.%')")
+        }
+        if query.isSaved { filters.append("m.guid IN (SELECT guid FROM saved_messages)") }
+
+        let table = match == nil
+            ? "FROM messages m" : "FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid"
         let from = """
-            FROM messages_fts
-            JOIN messages m ON m.id = messages_fts.rowid
+            \(table)
             JOIN conversations c ON c.id = m.conversation_id
-            WHERE \(filter)
+            WHERE \(filters.joined(separator: " AND "))
             """
         let order = switch query.sort {
-        case .relevance: "rank, m.sent_at DESC"
+        case .relevance: match == nil ? "m.sent_at DESC, m.id DESC" : "rank, m.sent_at DESC"
         case .newest: "m.sent_at DESC, m.id DESC"
         case .oldest: "m.sent_at, m.id"
+        case .longest: "length(m.body) DESC, m.sent_at DESC"
         }
+        // Without words to find, show the start of each message
+        let snippet = match == nil
+            ? "substr(m.body, 1, 300)" : "snippet(messages_fts, 0, char(2), char(3), '…', 40)"
 
         results.total = Int(try db.rows("SELECT count(*) \(from)", parameters) { $0.int(0) }[0])
         results.hits = try db.rows(
             """
             SELECT m.id, m.guid, m.conversation_id, c.title, m.sender, m.is_from_me, m.sent_at,
                    m.date_text, m.body,
-                   snippet(messages_fts, 0, char(2), char(3), '…', 40),
+                   \(snippet),
                    (SELECT group_concat(tag_id) FROM message_tags WHERE message_guid = m.guid),
                    (SELECT note FROM saved_messages WHERE guid = m.guid)
             \(from) ORDER BY \(order) LIMIT \(SearchQuery.limit)

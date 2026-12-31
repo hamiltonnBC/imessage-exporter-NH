@@ -144,6 +144,44 @@ private func page(_ messages: String...) -> Data {
         #expect(photos.turns == 2 && photos.activeDays == 2)
         #expect(stats[0].turns == 1)
 
+        // Searching by what a message is, with and without words
+        var query = SearchQuery(text: "", exportID: export.id)
+        #expect(try await library.search(query).total == 0)
+        query.minLength = 6
+        #expect(Set(try await library.search(query).hits.map(\.guid)) == ["P-3", "G-1", "G-2", "G-3"])
+        query.sort = .longest
+        #expect(try await library.search(query).hits.first?.guid == "G-1")
+        query.conversationIDs = [photos.id, stats[2].id]
+        #expect(Set(try await library.search(query).hits.map(\.guid)) == ["P-3", "G-3"])
+        query.text = "lease"
+        #expect(try await library.search(query).hits.map(\.guid) == ["G-3"])
+
+        query = SearchQuery(text: "", exportID: export.id)
+        query.hasAttachment = true
+        #expect(Set(try await library.search(query).hits.map(\.guid)) == ["P-2", "P-4"])
+        query.hasAttachment = false
+        query.firstDay = "2023-04-01"
+        #expect(try await library.search(query).total == 2)
+        query.lastDay = "2023-04-01"
+        #expect(try await library.search(query).total == 0)
+        query.firstDay = nil
+        query.lastDay = "2023-03-08"
+        query.timeOfDay = .afternoon
+        #expect(try await library.search(query).total == 4)
+        query.timeOfDay = .night
+        #expect(try await library.search(query).total == 0)
+        query = SearchQuery(text: "", exportID: export.id)
+        query.isSaved = true
+        #expect(try await library.search(query).total == 0)
+        let tag = try await library.createTag(name: "Keep", color: "red")
+        try await library.setTag(tag, on: true, guids: ["P-1", "P-3"])
+        #expect(Set(try await library.search(query).hits.map(\.guid)) == ["P-1", "P-3"])
+        query.sender = .me
+        #expect(try await library.search(query).hits.map(\.guid) == ["P-3"])
+        query = SearchQuery(text: "", exportID: export.id)
+        query.hasLink = true
+        #expect(try await library.search(query).total == 0)
+
         let months = try await library.timeline(exportID: export.id)
         #expect(months.map(\.month) == ["2023-03", "2023-04"])
         #expect(months[0].sent == 1 && months[0].received == 4)

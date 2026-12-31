@@ -81,8 +81,8 @@ private struct ListPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.section == .conversations && model.isSearching {
-                SearchOptions(model: model)
+            if model.section == .conversations && !model.conversations.isEmpty {
+                FilterBar(model: model)
                 Divider()
             }
             content
@@ -106,7 +106,13 @@ private struct ListPane: View {
             if let results = model.results {
                 let conversations = matchingConversations
                 if results.hits.isEmpty && conversations.isEmpty {
-                    ContentUnavailableView.search(text: model.searchText)
+                    if model.isSearching {
+                        ContentUnavailableView.search(text: model.searchText)
+                    } else {
+                        ContentUnavailableView(
+                            "No Messages Match", systemImage: "line.3.horizontal.decrease.circle",
+                            description: Text("No message fits every filter. Try removing one."))
+                    }
                 } else {
                     List(selection: $model.rowSelection) {
                         if !conversations.isEmpty {
@@ -116,7 +122,9 @@ private struct ListPane: View {
                         }
                         if !results.hits.isEmpty {
                             Section(messagesHeader(results)) {
-                                ForEach(results.hits) { MessageRow(hit: $0, tags: model.tags).tag($0.id) }
+                                ForEach(results.hits) {
+                                    MessageRow(hit: $0, tags: model.tags, showsLength: showsLength).tag($0.id)
+                                }
                             }
                         }
                     }
@@ -153,8 +161,13 @@ private struct ListPane: View {
     }
 
     private var matchingConversations: [Conversation] {
-        model.searchOpenConversationOnly
-            ? [] : model.conversations.filter { $0.title.localizedCaseInsensitiveContains(model.searchText) }
+        model.isSearching && !model.filters.isActive
+            ? model.conversations.filter { $0.title.localizedCaseInsensitiveContains(model.searchText) } : []
+    }
+
+    /// Lengths matter to someone who is filtering or sorting by them.
+    private var showsLength: Bool {
+        (model.filters.minLength ?? 0) > 0 || model.sort == .longest
     }
 
     private var filteredSaved: [MessageHit] {
@@ -171,59 +184,6 @@ private struct ListPane: View {
         let count = "\(results.total.formatted()) \(results.total == 1 ? "message" : "messages")"
         return results.total > results.hits.count
             ? "\(count), showing the first \(results.hits.count)" : count
-    }
-}
-
-private struct SearchOptions: View {
-    @Bindable var model: LibraryModel
-
-    var body: some View {
-        // Put the checkbox on its own row when the list is narrow
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                pickers
-                Spacer(minLength: 8)
-                scope
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    pickers
-                    Spacer(minLength: 0)
-                }
-                scope
-            }
-        }
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
-    }
-}
-
-extension SearchOptions {
-    @ViewBuilder private var pickers: some View {
-        Picker("From", selection: $model.sender) {
-            Text("From anyone").tag(SearchQuery.Sender.anyone)
-            Text("From me").tag(SearchQuery.Sender.me)
-            Text("From others").tag(SearchQuery.Sender.others)
-        }
-        .labelsHidden()
-        .fixedSize()
-        Picker("Sort", selection: $model.sort) {
-            Text("Best match").tag(SearchQuery.Sort.relevance)
-            Text("Newest first").tag(SearchQuery.Sort.newest)
-            Text("Oldest first").tag(SearchQuery.Sort.oldest)
-        }
-        .labelsHidden()
-        .fixedSize()
-    }
-
-    @ViewBuilder private var scope: some View {
-        if model.opened != nil {
-            Toggle("Open conversation only", isOn: $model.searchOpenConversationOnly)
-                .toggleStyle(.checkbox)
-                .fixedSize()
-        }
     }
 }
 
@@ -279,6 +239,7 @@ struct Avatar: View {
 private struct MessageRow: View {
     let hit: MessageHit
     let tags: [Tag]
+    var showsLength = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -306,6 +267,10 @@ private struct MessageRow: View {
             if !hit.note.isEmpty {
                 Label(hit.note, systemImage: "note.text")
                     .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if showsLength {
+                Text("\(hit.body.count.formatted()) characters")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if hit.conversationID == nil {
                 Label("Not in the open export", systemImage: "questionmark.folder")
