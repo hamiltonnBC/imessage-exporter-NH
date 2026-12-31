@@ -12,6 +12,30 @@ This free and open-source software can:
 - Support compliance with data retention policies or legal requirements
 - Run on macOS, Linux, and Windows
 
+## What this fork adds
+
+This fork of [ReagentX/imessage-exporter](https://github.com/ReagentX/imessage-exporter) adds a Mac app on top of the exporter. The command line tool still works as before. The screenshots show made-up messages.
+
+- **A Mac app for exporting.** Every command line option is a control in a window, with progress, a log, and a notice when Full Disk Access is missing.
+- **A library for reviewing exports.** Search every message in an export at once, open a conversation beside the results, and jump straight to a message.
+- **Tags and notes.** Click a message to tag it or write a note. Tags, notes and the search index live in one SQLite file that you can query yourself.
+- **Combine Exports.** Merge overlapping export folders into one, keeping each message once and copying the attachments.
+- **Files named after contacts.** `+15558675309.html` becomes `Jane Doe (+15558675309).html`, for new exports and for ones you already have.
+
+Search all messages, then open any result in its conversation and tag it:
+
+![Search results with a conversation open beside them](/docs/gui/review.jpg)
+
+![Search across every conversation](/docs/gui/search.jpg)
+
+Combine several export folders, with a preview of every file before it is written:
+
+![Combine Exports](/docs/gui/combine.jpg)
+
+The exporter itself gained three options that the app uses: `--contact-filenames`, `--plain-progress` and `--lookup-contacts`.
+
+To build and use the app, see [imessage-exporter-gui/README.md](imessage-exporter-gui/README.md).
+
 ## Example Export
 
 ![HTML Export Sample](/docs/hero.png)
